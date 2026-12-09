@@ -279,11 +279,30 @@ def login_devin(args: argparse.Namespace) -> int:
 
 
 
+def login_devin_acp(args: argparse.Namespace) -> int:
+    """Nothing to save: the Devin CLI owns its sign-in. This only checks the CLI is there and sets defaults."""
+    from freehand.runtime import devinacp
+    if not devinacp.devin_binary():
+        print("The devin-acp provider drives the Devin CLI, but `devin` is not installed or not on PATH.",
+              file=sys.stderr)
+        return 1
+    print("Using the Devin CLI's own sign-in (`devin auth login` manages it); nothing was copied.")
+    if args.default:
+        from freehand import session
+        session.set_default_provider(providers.DEVIN_ACP, session.service_settings("devin-acp"))
+        print("Provider of new sessions: devin-acp.")
+    else:
+        print("Use `freehand --provider devin-acp`, or sign in with --default for new sessions.")
+    return 0
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     if args.service == "copilot" and not args.key_env:
         return login_copilot(args)
     if args.service == "devin" and not args.key_env:
         return login_devin(args)
+    if args.service == "devin-acp" and not args.key_env:
+        return login_devin_acp(args)
     if args.service in GOOGLE_SERVICES and not args.key_env:
         return login_google(args)
     target = key_target(args)
@@ -370,10 +389,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"API key {name}: {where}")
     if not found:
         print("No API keys (`freehand login openai`, `freehand login anthropic`, or the environment).")
-    from freehand.runtime import devinconnect
+    from freehand.runtime import devinacp, devinconnect
     devin_ready = bool(devinconnect.load_api_key())
     if devin_ready:
         print("Devin: credential available (DEVIN_API_KEY or Devin CLI credential store).")
+    if devinacp.devin_binary():
+        print("Devin CLI: installed (devin-acp provider available).")
+        devin_ready = True
     from freehand.runtime import copilot
     copilot_ready = copilot.ready()
     if copilot_ready:
@@ -416,7 +438,7 @@ def cmd_models(args: argparse.Namespace) -> int:
     mine = (settings.get("provider") or providers.RESPONSES) == name     # api_base and the key variable are its own
     base = str((gw or {}).get("api_base") or (mine and settings.get("api_base")) or prov.api_base)
     env = str((gw or {}).get("api_key_env") or (mine and settings.get("api_key_env")) or prov.api_key_env)
-    if not base:
+    if not base and name != providers.DEVIN_ACP:
         print('This provider has no address of its own: set "api_base" in config.json.', file=sys.stderr)
         return 1
     try:
@@ -431,10 +453,12 @@ def cmd_models(args: argparse.Namespace) -> int:
             if name == providers.DEVIN and not key:
                 from freehand.runtime import devinconnect
                 key = devinconnect.load_api_key()
+            if name == providers.DEVIN_ACP:
+                key = key or "devin-cli"            # the CLI itself is the credential; nothing to pass
             if not key and base.rstrip("/") == prov.api_base.rstrip("/"):
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
-            if name in (providers.ANTHROPIC, providers.DEVIN):
+            if name in (providers.ANTHROPIC, providers.DEVIN, providers.DEVIN_ACP):
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
                           for m in session.refresh_models(key, base, name, timeout=5)]
             else:
@@ -1253,7 +1277,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command")
     p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
                                      "`login openai`, `login anthropic`, or sign in with `login copilot`")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES,
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", "devin-acp", *KEY_SERVICES,
                                                                      *GOOGLE_SERVICES],
                    help="chatgpt (the default) signs in through the browser; openai and anthropic ask for an API key; "
                         "vertex and vertex-claude use the Google Cloud sign-in")

@@ -239,6 +239,8 @@ def service_text(cfg: dict[str, Any], kind: str = "") -> str:
         return "GitHub Copilot"
     if provider == providers.DEVIN:
         return "Devin"
+    if provider == providers.DEVIN_ACP:
+        return "Devin (official CLI)"
     if base and own and base != own:
         # a server of the person's own is one service whichever API it is spoken to in: a gateway that serves GPT
         # and Claude is not three
@@ -272,6 +274,8 @@ def plan_text(agent: Agent) -> str:
         from freehand.runtime import devinconnect
         credential = key_text(env) or ("Devin CLI credential" if devinconnect.load_api_key() else "no credential")
         return f"Devin · {credential}"
+    if provider == providers.DEVIN_ACP:
+        return "Devin CLI · its own sign-in"
     if provider == "openai-chat":
         return f"{agent.cfg.get('api_base') or 'set api_base'} · {key_text(env) or 'no API key'}"
     kind = agent.meta.get("auth") or ""
@@ -3110,6 +3114,8 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
         models = session.refresh_models(token, cfg["api_base"], timeout=5)
         return [m["slug"] for m in models if m.get("visibility", "list") == "list" and m.get("slug")]
     key = None if cfg.get("auth") == "none" else providers.api_key(str(cfg.get("api_key_env") or ""))
+    if provider == providers.DEVIN_ACP:
+        return [m["slug"] for m in session.refresh_models("", "", provider, timeout=30)]
     if provider == providers.DEVIN:
         from freehand.runtime import devinconnect
         key = key or devinconnect.load_api_key()

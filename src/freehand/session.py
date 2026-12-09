@@ -28,7 +28,7 @@ from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DEFAULT_MODEL = "gpt-6.1-sol"
 DEFAULT_MODELS = {providers.RESPONSES: DEFAULT_MODEL, providers.ANTHROPIC: "claude-opus-5-5", providers.CHAT: None,
-                  providers.DEVIN: "swe-2-1-medium", providers.COPILOT: "auto"}
+                  providers.DEVIN: "swe-2-1-medium", providers.DEVIN_ACP: "swe-2-1-medium", providers.COPILOT: "auto"}
 DEFAULT_CATALOG_URL = "https://models.dev/api.json"
 TRASHED_AT = ".trashed-at"
 # Appended to the system prompt in web and desktop sessions only, the interfaces that render Markdown images; the
@@ -61,6 +61,7 @@ SERVICES: dict[str, dict[str, Any]] = {
                    "api_base": "https://openrouter.ai/api/v1", "model": "anthropic/claude-opus-5.5"},
     "devin": {"label": "Devin", "provider": providers.DEVIN, "api_key_env": "DEVIN_API_KEY",
               "api_base": "https://server.codeium.com", "model": "swe-2-1-medium"},
+    "devin-acp": {"label": "Devin (official CLI)", "provider": providers.DEVIN_ACP, "model": "swe-2-1-medium"},
     "gemini": {"label": "Google Gemini", "provider": providers.CHAT, "api_key_env": "GEMINI_API_KEY",
                "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
                "model": "gemini-4-neon"},
@@ -405,6 +406,11 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
             return None
         return ("No Devin credential. Run `devin auth login` in the Devin CLI, set DEVIN_API_KEY, "
                 "or paste a key with `freehand login devin`.")
+    if name == providers.DEVIN_ACP:
+        from freehand.runtime import devinacp
+        if devinacp.devin_binary():
+            return None
+        return "The devin-acp provider drives the Devin CLI, but `devin` is not installed or not on PATH."
     if mode == "none" or name == providers.CHAT:
         return None
     if str(cfg.get("api_base") or prov.api_base).rstrip("/") != prov.api_base.rstrip("/"):
@@ -435,7 +441,16 @@ def models_cache() -> dict[str, Any]:
 def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
                    timeout: float = 60) -> list[dict[str, Any]]:
     """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
-    if provider == providers.DEVIN:
+    if provider == providers.DEVIN_ACP:
+        import subprocess
+        data = subprocess.run(["devin", "models", "list", "--format", "json"], capture_output=True, text=True,
+                              timeout=timeout)
+        if data.returncode != 0:
+            raise auth.NeedLogin("`devin models list` failed; run `devin auth login` in the Devin CLI")
+        raw = json.loads(data.stdout)
+        models = [{"slug": v["model_uid"], "display_name": f"{f['family_label']}: {v['label']}"}
+                  for f in raw.get("families") or [] for v in f.get("variants") or [] if v.get("model_uid")]
+    elif provider == providers.DEVIN:
         from freehand.runtime import devinconnect
         key = token or devinconnect.load_api_key()
         if not key:

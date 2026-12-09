@@ -402,7 +402,7 @@ class Workbench:
             return {"values": {k: v for k, v in settings.items() if k in ADVANCED},
                     "defaults": {"models": session.DEFAULT_MODELS,
                                  "reasoning_effort": session.DEFAULT_CONFIG["reasoning_effort"]},
-                    "providers": ["openai-responses", "openai-chat", "devin", "anthropic", "copilot"]}
+                    "providers": ["openai-responses", "openai-chat", "devin", "devin-acp", "anthropic", "copilot"]}
         if action == "skills":
             root = auth.home() / "skills"
             rows = []

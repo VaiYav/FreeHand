@@ -42,14 +42,17 @@ from typing import Any, Callable, Iterator
 try:                                   # imported as freehand.runtime.providers
     from . import auth as _auth
     from . import devinconnect as _devinconnect
+    from . import devinacp as _devinacp
     from .calltrace import mark_cache_points
 except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
     import devinconnect as _devinconnect  # noqa: E402
+    import devinacp as _devinacp  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
 COPILOT = "copilot"
 DEVIN = "devin"
+DEVIN_ACP = "devin-acp"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
@@ -1777,6 +1780,165 @@ class Anthropic:
             agent._check_cancel()
 
 
+# ----------------------------------------------------------------------------------------------------------------- #
+class DevinACP(Chat):
+    """Devin models through the official Devin CLI alone: `devin acp --agent-type summarizer` (the one agent type
+    without tools) carries one stateless prompt per model call, and `devin models list` is the model catalog.
+
+    The model cannot act on the machine by itself; Freehand owns tool execution as with every provider. The cost
+    of staying on the supported surface: tool calls travel as fenced JSON text the model must format correctly,
+    reasoning is not visible, and each call re-sends the conversation inside one prompt."""
+
+    name = DEVIN_ACP
+    api_base = ""
+    api_key_env = ""
+
+    TOOL_BLOCK = re.compile(r"```tool_call\s*\n(.*?)```", re.DOTALL)
+
+    def __init__(self) -> None:
+        self.client = None
+        self.client_model = None
+
+    def close(self) -> None:
+        if self.client is not None:
+            self.client.close()
+
+    # ---- text protocol: the transcript as one prompt, tool calls as fenced JSON ----
+
+    @staticmethod
+    def serialize_message(item: dict[str, Any]) -> str:
+        role = item.get("role")
+        content = item.get("content")
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") in ("text", "input_text", "output_text"):
+                    parts.append(str(block.get("text") or ""))
+                elif isinstance(block, dict) and block.get("type") == "image_url":
+                    parts.append("[image: cannot be shown through this interface]")
+            text = "\n".join(p for p in parts if p)
+        else:
+            text = str(content or "")
+        if role == "tool":
+            return "[tool result]\n" + text
+        if role == "assistant":
+            out = "[assistant]\n" + text
+            for call in item.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {"command": str(fn.get("arguments") or "")}
+                body = json.dumps({"name": fn.get("name"), "arguments": args}, ensure_ascii=False)
+                out += "\n```tool_call\n" + body + "\n```"
+            return out
+        return "[user]\n" + text
+
+    @classmethod
+    def serialize(cls, agent: Any) -> str:
+        tools = []
+        for tool in agent.tools:
+            spec = {"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"]}
+            tools.append(json.dumps(spec, ensure_ascii=False))
+        transcript = "\n\n".join(m for m in (cls.serialize_message(i) for i in agent.items) if m.strip())
+        return (
+            "<system>\n" + agent.prompt + "\n</system>\n\n"
+            "You are the reasoning model inside a harness. Do NOT use any tools you may have in this "
+            "environment (including reading files): they operate on the wrong machine state and break the "
+            "harness. The ONLY way to inspect or change anything is to request it with a tool_call block; "
+            "the harness runs it and pastes the result back as a [tool result] message. "
+            "The conversation so far is inside <conversation>; continue it as the assistant.\n\n"
+            "To request a tool call, output a fenced block in exactly this form:\n\n"
+            "```tool_call\n{\"name\": \"bash\", \"arguments\": {\"command\": \"echo hi\"}}\n```\n\n"
+            "Rules:\n"
+            "- arguments must be valid JSON matching the tool schema; one block per call, several blocks allowed.\n"
+            "- any text outside tool_call blocks is your reply to the user.\n"
+            "- if no tool call is needed, answer in plain text without any tool_call block.\n"
+            "- never use nested fences inside a tool_call block; put newlines in JSON strings as \\n.\n\n"
+            "<tools>\n" + "\n".join(tools) + "\n</tools>\n\n"
+            "<conversation>\n" + transcript + "\n</conversation>\n\n"
+            "Continue as the assistant.")
+
+    @classmethod
+    def parse_output(cls, text: str) -> tuple[str, list[dict[str, Any]]]:
+        """Assistant content and tool calls from the model's text. Valid blocks become calls and leave the text;
+        malformed blocks stay visible as literal text, so the model's mistake is at least in the transcript."""
+        calls: list[dict[str, Any]] = []
+        remove: list[tuple[int, int]] = []
+        for match in cls.TOOL_BLOCK.finditer(text):
+            try:
+                data = json.loads(match.group(1).strip())
+            except ValueError:
+                continue
+            if not isinstance(data, dict) or not data.get("name"):
+                continue
+            args = data.get("arguments")
+            if not isinstance(args, dict):
+                args = {"command": str(args or "")}
+            calls.append({"id": f"call_acp_{len(calls)}", "type": "function",
+                          "function": {"name": str(data["name"]),
+                                       "arguments": json.dumps(args, ensure_ascii=False)}})
+            remove.append((match.start(), match.end()))
+        content = ""
+        pos = 0
+        for start, end in remove:
+            content += text[pos:start]
+            pos = end
+        content += text[pos:]
+        return content.strip(), calls
+
+    # ---- inference ----
+
+    def client_for(self, model: str):
+        if self.client is not None and self.client_model == model and self.client.proc.poll() is None:
+            return self.client
+        self.close()
+        self.client = _devinacp.DevinACPClient(model=model)
+        self.client_model = model
+        return self.client
+
+    def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
+        if not _devinacp.devin_binary():
+            raise HTTPStatusError(400, json.dumps({"error": {"message": "devin CLI is not installed or not on PATH"}}))
+        cfg = agent.cfg
+        workdir = str(cfg.get("workdir") or ".")
+        try:
+            client = self.client_for(str(cfg.get("model") or ""))
+        except _devinacp.ACPError as exc:
+            raise HTTPStatusError(400, json.dumps({"error": {"message": str(exc)}})) from None
+        prompt = self.serialize(agent)
+        agent.sending({"model": cfg.get("model"), "messages": [{"role": "user", "content": prompt}]}, "messages")
+        started = time.monotonic()
+        try:
+            session_id = client.new_session(workdir)
+            try:
+                result = client.prompt(session_id, prompt,
+                                       on_chunk=lambda piece: agent._on_stream("response.output_text.delta",
+                                                                               {"delta": piece}))
+            finally:
+                client.delete_session(session_id)
+        except _devinacp.ACPError as exc:
+            raise StreamInterrupted(str(exc)) from None
+        agent._on_stream("response.output_item.done", {})
+        agent._on_stream("response.completed", {})
+        content, calls = self.parse_output(result["text"])
+        msg: dict[str, Any] = {"role": "assistant", "content": content or ("" if calls else None)}
+        if calls:
+            msg["tool_calls"] = calls
+        if result.get("reasoning"):
+            msg["reasoning_content"] = result["reasoning"]
+        usage = result["usage"]
+        return {"output": msg,
+                "usage": {"input_tokens": usage["prompt"],
+                          "input_tokens_details": {"cached_tokens": usage["cached"],
+                                                   "cache_write_tokens": usage["cache_create"]},
+                          "output_tokens": usage["completion"],
+                          "output_tokens_details": {"reasoning_tokens": 0}},
+                "model": str(cfg.get("model") or ""), "status": "completed", "refusal": None,
+                "incomplete_details": None,
+                "duration_s": time.monotonic() - started, "stop_reason": result["stop_reason"]}
+
+
 class Copilot(Chat):
     """Official SDK inference, using Chat-shaped editable history and Freehand-owned tool execution."""
 
@@ -1824,12 +1986,13 @@ class Copilot(Chat):
             agent._resp = None
 
 
-PROVIDERS = {RESPONSES: Responses, CHAT: Chat, DEVIN: DevinChat, ANTHROPIC: Anthropic, COPILOT: Copilot}
+PROVIDERS = {RESPONSES: Responses, CHAT: Chat, DEVIN: DevinChat, DEVIN_ACP: DevinACP,
+           ANTHROPIC: Anthropic, COPILOT: Copilot}
 
 
 # ---- switching APIs mid-session (/model across Responses, Anthropic Messages and Chat Completions) ----------------- #
 FORMAT_NAMES = {RESPONSES: "OpenAI Responses", ANTHROPIC: "Anthropic Messages", CHAT: "Chat Completions",
-            DEVIN: "Devin Connect"}
+            DEVIN: "Devin Connect", DEVIN_ACP: "Devin ACP (Chat-shaped)"}
 _OTHER_URL_IMAGE = "[harness] an image that was not inline data was left out when the transcript changed format"
 _ANTHROPIC_TOOL_ID = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -2034,10 +2197,11 @@ def convert(items: list[dict[str, Any]], src: str, dst: str) -> list[dict[str, A
     """*items* in the transcript format of *dst*, or None when *src* or *dst* is unknown."""
     if src == dst and src in PROVIDERS:
         return items
+    chat_shaped = (CHAT, DEVIN, DEVIN_ACP, COPILOT)
     to_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_responses,
-               CHAT: chat_to_responses, DEVIN: chat_to_responses, COPILOT: chat_to_responses}.get(src)
+               **{name: chat_to_responses for name in chat_shaped}}.get(src)
     from_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_anthropic,
-                 CHAT: responses_to_chat, DEVIN: responses_to_chat, COPILOT: responses_to_chat}.get(dst)
+                 **{name: responses_to_chat for name in chat_shaped}}.get(dst)
     return from_resp(to_resp(items)) if to_resp and from_resp else None
 
 def get(name: str | None) -> Any:

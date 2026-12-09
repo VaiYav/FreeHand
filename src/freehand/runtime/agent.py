@@ -1095,6 +1095,8 @@ class Agent:
         """The secret for the next call and which credential it is: "chatgpt", "google", "api_key" or "none"."""
         if self.provider.name == _providers.COPILOT:
             return None, "copilot"
+        if self.provider.name == _providers.DEVIN_ACP:
+            return None, "devin-acp"
         mode = str(self.cfg.get("auth") or "auto")
         if mode == "google":
             return _auth.google_token(force_refresh), "google"

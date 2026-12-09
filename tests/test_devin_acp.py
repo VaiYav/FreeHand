@@ -1,0 +1,199 @@
+"""Offline tests for the devin-acp provider: text protocol, parsing, JSON-RPC plumbing against a fake server."""
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from freehand.runtime import devinacp, providers
+
+
+def agent(items=(), prompt="system prompt", **cfg):
+    cfg = {"model": "swe-2-1-medium", "workdir": "/tmp/work", **cfg}
+    return SimpleNamespace(cfg=cfg, prompt=prompt, items=list(items),
+                           tools=[{"name": "bash", "description": "run a shell command",
+                                   "parameters": {"type": "object", "properties": {"command": {"type": "string"}},
+                                                   "required": ["command"]}}],
+                           meta={"session_id": "sid"}, h="hash", _on_stream=lambda *a: None,
+                           sending=lambda *a, **k: None)
+
+
+# ---- text protocol ----
+
+def test_serialize_includes_system_tools_and_transcript_in_order():
+    items = [
+        {"role": "user", "content": "fix the test"},
+        {"role": "assistant", "content": "Looking.",
+         "tool_calls": [{"id": "call_acp_0", "type": "function",
+                         "function": {"name": "bash", "arguments": '{"command": "ls"}'}}]},
+        {"role": "tool", "tool_call_id": "call_acp_0", "content": "a.txt\n[exit 0]"},
+    ]
+    text = providers.DevinACP.serialize(agent(items))
+    assert "<system>\nsystem prompt\n</system>" in text
+    assert '"name": "bash"' in text and "tool_call" in text
+    assert "[user]\nfix the test" in text
+    assert "[assistant]\nLooking." in text
+    assert '```tool_call\n{"name": "bash", "arguments": {"command": "ls"}}\n```' in text
+    assert "[tool result]\na.txt\n[exit 0]" in text
+    convo = text.split("<conversation>", 1)[1]
+    assert convo.index("[user]") < convo.index("[assistant]") < convo.index("[tool result]")
+
+
+def test_parse_output_extracts_valid_blocks_and_keeps_malformed_as_text():
+    text = ('I will run it.\n```tool_call\n{"name": "bash", "arguments": {"command": "echo hi"}}\n```\n'
+            'and a broken one\n```tool_call\n{not json}\n```')
+    content, calls = providers.DevinACP.parse_output(text)
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "bash"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"command": "echo hi"}
+    assert "I will run it." in content and "{not json}" in content     # malformed stays visible
+    assert '{"name": "bash"' not in content                             # valid block left the text
+
+
+def test_parse_output_plain_text_has_no_calls():
+    content, calls = providers.DevinACP.parse_output("just an answer")
+    assert content == "just an answer" and calls == []
+
+
+def test_parse_output_multiple_parallel_calls():
+    text = ('```tool_call\n{"name": "bash", "arguments": {"command": "a"}}\n```\n'
+            '```tool_call\n{"name": "bash", "arguments": {"command": "b"}}\n```')
+    content, calls = providers.DevinACP.parse_output(text)
+    assert len(calls) == 2 and content == ""
+    assert [json.loads(c["function"]["arguments"])["command"] for c in calls] == ["a", "b"]
+
+
+# ---- JSON-RPC client against a fake devin-acp server ----
+
+FAKE_SERVER = r'''
+import json, sys
+
+def reply(msg, result):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+
+sessions = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method", "")
+    if method == "initialize":
+        reply(msg, {"protocolVersion": 1})
+    elif method == "session/new":
+        sessions += 1
+        reply(msg, {"sessionId": "fake-%d" % sessions})
+    elif method == "session/set_mode":
+        reply(msg, {})
+    elif method == "session/prompt":
+        prompt = msg["params"]["prompt"][0]["text"]
+        answer = "echo-of:" + prompt[-20:]
+        for piece in (answer[:5], answer[5:]):
+            note = {"jsonrpc": "2.0", "method": "session/update",
+                    "params": {"sessionId": msg["params"]["sessionId"],
+                               "update": {"sessionUpdate": "agent_message_chunk",
+                                          "content": {"type": "text", "text": piece}}}}
+            sys.stdout.write(json.dumps(note) + "\n")
+        sys.stdout.flush()
+        reply(msg, {"stopReason": "end_turn",
+                    "usage": {"inputTokens": 100, "outputTokens": 10, "cachedReadTokens": 80, "cachedWriteTokens": 5}})
+    elif method == "session/delete":
+        reply(msg, {})
+    elif "id" in msg:
+        reply(msg, {})
+'''
+
+
+def write_fake(tmp_path, server_code):
+    server = tmp_path / "fake_acp_server.py"
+    server.write_text(server_code, encoding="utf-8")
+    fake = tmp_path / "devin"
+    fake.write_text(f"#!/bin/sh\nexec {sys.executable} {server} \"$@\"\n", encoding="utf-8")
+    fake.chmod(0o755)
+    return fake
+
+
+@pytest.fixture()
+def fake_devin(monkeypatch, tmp_path):
+    fake = write_fake(tmp_path, FAKE_SERVER)
+    monkeypatch.setattr(devinacp.shutil, "which", lambda name: str(fake) if name == "devin" else None)
+    return fake
+
+
+def test_acp_client_full_roundtrip(fake_devin):
+    client = devinacp.DevinACPClient(model="swe-2-1-medium", timeout=30)
+    try:
+        sid = client.new_session("/tmp/work")
+        assert sid == "fake-1"
+        seen = []
+        result = client.prompt(sid, "x" * 40, on_chunk=seen.append)
+        assert result["text"] == "".join(seen)
+        assert result["text"].startswith("echo-of:")
+        assert result["stop_reason"] == "end_turn"
+        assert result["usage"] == {"prompt": 100, "completion": 10, "cached": 80, "cache_create": 5}
+        client.delete_session(sid)
+    finally:
+        client.close()
+    assert client.proc.poll() is not None
+
+
+def test_acp_client_permission_requests_are_rejected(tmp_path, monkeypatch):
+    server = r'''
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method", "")
+    if method == "initialize":
+        out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}}
+    elif method == "session/new":
+        out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "s1"}}
+    elif method == "session/prompt":
+        # server asks the client for permission, expects a response, then finishes
+        ask = {"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission", "params": {}}
+        sys.stdout.write(json.dumps(ask) + "\n")
+        sys.stdout.flush()
+        for answer in sys.stdin:            # wait for the client's answer to id 9001
+            got = json.loads(answer)
+            if got.get("id") == 9001:
+                assert got["result"]["outcome"]["outcome"] == "rejected"
+                break
+        out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "usage": {}}}
+    elif method == "session/set_mode":
+        out = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+'''
+    fake = write_fake(tmp_path, server)
+    monkeypatch.setattr(devinacp.shutil, "which", lambda name: str(fake) if name == "devin" else None)
+    client = devinacp.DevinACPClient(timeout=30)
+    try:
+        sid = client.new_session("/tmp")
+        result = client.prompt(sid, "hi")
+        assert result["stop_reason"] == "end_turn"
+    finally:
+        client.close()
+
+
+def test_send_uses_parsed_tool_calls_and_usage(fake_devin, monkeypatch):
+    server_answer = '```tool_call\n{"name": "bash", "arguments": {"command": "echo hi"}}\n```'
+
+    def fake_prompt(self, session_id, text, on_chunk=None):
+        for piece in (server_answer[:10], server_answer[10:]):
+            if on_chunk:
+                on_chunk(piece)
+        return {"text": server_answer, "reasoning": "thoughts", "stop_reason": "end_turn",
+                "usage": {"prompt": 100, "completion": 10, "cached": 80, "cache_create": 5}}
+
+    monkeypatch.setattr(devinacp.DevinACPClient, "prompt", fake_prompt)
+    monkeypatch.setattr(devinacp.DevinACPClient, "new_session", lambda self, cwd: "s1")
+    monkeypatch.setattr(devinacp.DevinACPClient, "delete_session", lambda self, sid: None)
+    p = providers.DevinACP()
+    result = p.send(agent(), None, "")
+    assert result["output"]["tool_calls"][0]["function"]["name"] == "bash"
+    assert json.loads(result["output"]["tool_calls"][0]["function"]["arguments"]) == {"command": "echo hi"}
+    assert result["output"]["reasoning_content"] == "thoughts"
+    assert result["usage"]["input_tokens"] == 100
+    assert result["usage"]["input_tokens_details"]["cached_tokens"] == 80
+    p.close()

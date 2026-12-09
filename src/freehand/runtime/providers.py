@@ -41,12 +41,15 @@ from typing import Any, Callable, Iterator
 
 try:                                   # imported as freehand.runtime.providers
     from . import auth as _auth
+    from . import devinconnect as _devinconnect
     from .calltrace import mark_cache_points
 except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
+    import devinconnect as _devinconnect  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
 COPILOT = "copilot"
+DEVIN = "devin"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
@@ -1081,6 +1084,254 @@ class Chat:
                 "refusal": {"type": "refusal"} if refused or finish == "content_filter" else None,
                 "incomplete_details": {"reason": "length"} if finish == "length" else None}
 
+
+# ----------------------------------------------------------------------------------------------------------------- #
+class DevinChat(Chat):
+    """Devin/Windsurf models through the Devin CLI's Connect-RPC endpoint.
+
+    The transcript remains Chat Completions-shaped. Signed thinking is kept in a `devin_thinking` vendor field on
+    assistant messages so a resumed session can replay it; the field is opaque model state, not a credential.
+    """
+
+    name = DEVIN
+    api_base = "https://server.codeium.com"
+    api_key_env = "DEVIN_API_KEY"
+
+    EFFORT_VARIANTS = {
+        "swe-2": ("medium", "high", "max"),
+        "swe-2-1": ("low", "medium", "high", "xhigh", "max"),
+        "swe-2-flash": ("medium", "high", "max"),
+        "gemini-4-argon": ("low", "medium", "high"),
+    }
+    DEFAULT_EFFORT = {"swe-2": "medium", "swe-2-1": "medium", "swe-2-flash": "medium", "gemini-4-argon": "medium"}
+    ALIASES = {"swe2": "swe-2", "swe-2-0": "swe-2", "swe2-1": "swe-2-1", "swe-2.1": "swe-2-1"}
+    TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+    @classmethod
+    def _tier_index(cls, effort: str) -> int:
+        try:
+            return cls.TIERS.index(effort)
+        except ValueError:
+            return -1
+
+    @classmethod
+    def _nearest_variant(cls, effort: str, variants: tuple[str, ...]) -> str:
+        want = cls._tier_index(effort)
+        if want < 0:
+            want = cls._tier_index("medium")
+        have = set(variants)
+        for distance in range(len(cls.TIERS)):
+            higher = want + distance
+            if higher < len(cls.TIERS) and cls.TIERS[higher] in have:
+                return cls.TIERS[higher]
+            lower = want - distance
+            if lower >= 0 and cls.TIERS[lower] in have:
+                return cls.TIERS[lower]
+        return variants[0]
+
+    @classmethod
+    def selector(cls, model: Any, effort: Any = None) -> str:
+        """Map an OpenAI-style model plus reasoning effort to Devin's selector name."""
+        name = str(model or "swe-2-1-medium").strip().lower().replace(".", "-") or "swe-2-1-medium"
+        name = cls.ALIASES.get(name, name)
+        base, suffix = name, ""
+        if "-" in name:
+            maybe_base, maybe_suffix = name.rsplit("-", 1)
+            if cls._tier_index(maybe_suffix) >= 0:
+                base, suffix = cls.ALIASES.get(maybe_base, maybe_base), maybe_suffix
+        variants = cls.EFFORT_VARIANTS.get(base)
+        if not variants:
+            return name
+        chosen = suffix or str(effort or "") or cls.DEFAULT_EFFORT.get(base) or variants[0]
+        return base + "-" + cls._nearest_variant(chosen, variants)
+
+    @staticmethod
+    def _flatten_content(content: Any) -> tuple[str, list[tuple[str, str]]]:
+        if isinstance(content, str):
+            return content, []
+        texts: list[str] = []
+        images: list[tuple[str, str]] = []
+        for part in content or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") in ("text", "input_text", "output_text"):
+                texts.append(str(part.get("text") or ""))
+                continue
+            raw = part.get("image_url")
+            url = raw.get("url") if isinstance(raw, dict) else raw
+            if isinstance(url, str) and url.startswith("data:") and ";base64," in url:
+                head, data = url[5:].split(";base64,", 1)
+                images.append((data, head))
+        return "\n".join(t for t in texts if t), images
+
+    @staticmethod
+    def _merge_same_source(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if out:
+                prev = out[-1]
+                if (prev["source"] == item["source"] and not prev.get("tool_calls") and not item.get("tool_calls")
+                        and not prev.get("thinking") and not item.get("thinking")
+                        and not prev.get("tool_call_id") and not item.get("tool_call_id")
+                        and not prev.get("images") and not item.get("images")):
+                    prev["text"] = (prev.get("text", "") + "\n\n" + item.get("text", "")).strip()
+                    continue
+            out.append(item)
+        return out
+
+    @staticmethod
+    def _type_enums(schema: Any) -> Any:
+        """Add type:string to string-only enum nodes without one; some upstream model families require it."""
+        if isinstance(schema, dict):
+            enum = schema.get("enum")
+            if isinstance(enum, list) and enum and "type" not in schema and all(isinstance(x, str) for x in enum):
+                schema = {**schema, "type": "string"}
+            return {k: DevinChat._type_enums(v) for k, v in schema.items()}
+        if isinstance(schema, list):
+            return [DevinChat._type_enums(v) for v in schema]
+        return schema
+
+    def payload(self, agent: Any) -> dict[str, Any]:
+        cfg = agent.cfg
+        selector = self.selector(cfg.get("model"), cfg.get("reasoning_effort"))
+        messages: list[dict[str, Any]] = []
+        for item in self.normalize_images(agent.items):
+            role = item.get("role")
+            text, images = self._flatten_content(item.get("content"))
+            if role == "user":
+                messages.append({"source": 1, "text": text, "images": images})
+            elif role == "assistant":
+                tool_calls = [{"id": str(call.get("id") or ""),
+                               "name": str((call.get("function") or {}).get("name") or ""),
+                               "args": str((call.get("function") or {}).get("arguments") or "")}
+                              for call in item.get("tool_calls") or []]
+                thinking = None
+                vendor = item.get("devin_thinking")
+                if isinstance(vendor, dict):
+                    thinking = dict(vendor)
+                    if thinking.get("selector") and thinking.get("selector") != selector:
+                        thinking = {"text": str(thinking.get("text") or "")}
+                elif item.get("reasoning_content"):
+                    thinking = {"text": str(item.get("reasoning_content") or "")}
+                if not text and not tool_calls and not thinking:
+                    continue
+                messages.append({"source": 2, "text": text, "images": images, "tool_calls": tool_calls,
+                                 "thinking": thinking})
+            elif role == "tool":
+                messages.append({"source": 4, "text": _plain(item.get("content")) or "[tool result]",
+                                 "tool_call_id": str(item.get("tool_call_id") or "")})
+        tools = []
+        for tool in self.tools(agent.tools):
+            fn = tool.get("function") or {}
+            tools.append({"name": fn.get("name"), "description": fn.get("description"),
+                          "parameters": self._type_enums(fn.get("parameters") or {})})
+        return {"system": agent.prompt, "messages": self._merge_same_source(messages), "tools": tools,
+                "selector": selector, "max_tokens": int(cfg.get("max_output_tokens") or 0)}
+
+    @staticmethod
+    def _usage(stats: dict[str, int] | None) -> dict[str, Any]:
+        stats = stats or {}
+        return {"input_tokens": int(stats.get("prompt") or 0),
+                "input_tokens_details": {"cached_tokens": int(stats.get("cached") or 0),
+                                         "cache_write_tokens": int(stats.get("cache_create") or 0)},
+                "output_tokens": int(stats.get("completion") or 0),
+                "output_tokens_details": {"reasoning_tokens": 0}}
+
+    def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
+        key = token or _devinconnect.load_api_key()
+        if not key:
+            raise HTTPStatusError(401, json.dumps({"error": {"message": "not signed in to Devin; run "
+                                                                       "`devin auth login` or set DEVIN_API_KEY"}}))
+        payload = self.payload(agent)
+        ids = _devinconnect.new_ids(str(agent.meta.get("session_id") or agent.h))
+        content = ""
+        reasoning = ""
+        thinking: dict[str, Any] | None = None
+        calls: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        active = ""
+        finish = "stop"
+        usage: dict[str, int] | None = None
+        reasoning_started = False
+        try:
+            events = _devinconnect.stream_chat(key, payload, ids, host=str(agent.cfg.get("api_base") or self.api_base),
+                                               timeout=response_timeout(agent))
+            for event in events:
+                kind_name = event.get("kind")
+                if kind_name == "text":
+                    piece = str(event.get("text") or "")
+                    content += piece
+                    agent._on_stream("response.output_text.delta", {"delta": piece})
+                elif kind_name == "reasoning":
+                    piece = str(event.get("text") or "")
+                    if not reasoning_started:
+                        reasoning_started = True
+                        agent._on_stream("response.reasoning_summary_part.added", {})
+                    reasoning += piece
+                    if thinking is None or thinking.get("signature"):
+                        thinking = {"text": ""}
+                    thinking["text"] = str(thinking.get("text") or "") + piece
+                    agent._on_stream("response.reasoning_summary_text.delta", {"delta": piece})
+                elif kind_name == "redacted":
+                    if thinking is None:
+                        thinking = {"text": ""}
+                    thinking["redacted"] = True
+                elif kind_name == "signature":
+                    if thinking is None:
+                        thinking = {"text": ""}
+                    if event.get("signature"):
+                        thinking["signature"] = event["signature"]
+                    if event.get("signature_type"):
+                        thinking["signature_type"] = event["signature_type"]
+                elif kind_name == "tool_call":
+                    call = event.get("call") or {}
+                    if call.get("id") and call.get("name"):
+                        active = str(call["id"])
+                        if active not in calls:
+                            order.append(active)
+                            calls[active] = {"id": active, "type": "function",
+                                             "function": {"name": str(call["name"]), "arguments": ""}}
+                        if call.get("args"):
+                            calls[active]["function"]["arguments"] += str(call["args"])
+                    elif active and active in calls and call.get("args"):
+                        calls[active]["function"]["arguments"] += str(call["args"])
+                elif kind_name == "finish":
+                    finish = str(event.get("finish") or finish)
+                elif kind_name == "usage":
+                    usage = event.get("usage") or usage
+        except _devinconnect.DevinHTTPError as exc:
+            raise HTTPStatusError(exc.status, exc.body) from None
+        except _devinconnect.DevinError as exc:
+            raise StreamInterrupted(str(exc)) from None
+        if reasoning_started:
+            agent._on_stream("response.reasoning_summary_part.done", {})
+        agent._on_stream("response.output_item.done", {})
+        agent._on_stream("response.completed", {})
+        msg: dict[str, Any] = {"role": "assistant", "content": content or ("" if calls else None)}
+        if calls:
+            msg["tool_calls"] = [calls[cid] for cid in order]
+            for number, call in enumerate(msg["tool_calls"]):
+                if not call.get("id"):
+                    call["id"] = f"call_{number}"
+        if reasoning:
+            msg["reasoning_content"] = reasoning
+        if thinking and (thinking.get("text") or thinking.get("signature") or thinking.get("redacted")):
+            thinking["selector"] = payload["selector"]
+            msg["devin_thinking"] = thinking
+        return {"output": msg, "usage": self._usage(usage), "model": payload["selector"],
+                "status": "incomplete" if finish == "length" else "completed",
+                "refusal": {"type": "refusal"} if finish == "content_filter" else None,
+                "incomplete_details": {"reason": "length"} if finish == "length" else None}
+
+    def strip_reasoning(self, items: list[dict[str, Any]]) -> int:
+        removed = super().strip_reasoning(items)
+        for item in items:
+            if "devin_thinking" in item:
+                del item["devin_thinking"]
+                removed += 1
+        return removed
+
+
 # ----------------------------------------------------------------------------------------------------------------- #
 # Claude: adaptive thinking without block_binding (thinking blocks are kept with their signatures, and an edited
 # transcript keeps them as it keeps reasoning items on GPT), the model's maximum output, harness notes as
@@ -1573,11 +1824,12 @@ class Copilot(Chat):
             agent._resp = None
 
 
-PROVIDERS = {RESPONSES: Responses, CHAT: Chat, ANTHROPIC: Anthropic, COPILOT: Copilot}
+PROVIDERS = {RESPONSES: Responses, CHAT: Chat, DEVIN: DevinChat, ANTHROPIC: Anthropic, COPILOT: Copilot}
 
 
 # ---- switching APIs mid-session (/model across Responses, Anthropic Messages and Chat Completions) ----------------- #
-FORMAT_NAMES = {RESPONSES: "OpenAI Responses", ANTHROPIC: "Anthropic Messages", CHAT: "Chat Completions"}
+FORMAT_NAMES = {RESPONSES: "OpenAI Responses", ANTHROPIC: "Anthropic Messages", CHAT: "Chat Completions",
+            DEVIN: "Devin Connect"}
 _OTHER_URL_IMAGE = "[harness] an image that was not inline data was left out when the transcript changed format"
 _ANTHROPIC_TOOL_ID = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -1783,9 +2035,9 @@ def convert(items: list[dict[str, Any]], src: str, dst: str) -> list[dict[str, A
     if src == dst and src in PROVIDERS:
         return items
     to_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_responses,
-               CHAT: chat_to_responses, COPILOT: chat_to_responses}.get(src)
+               CHAT: chat_to_responses, DEVIN: chat_to_responses, COPILOT: chat_to_responses}.get(src)
     from_resp = {RESPONSES: lambda x: x, ANTHROPIC: to_anthropic,
-                 CHAT: responses_to_chat, COPILOT: responses_to_chat}.get(dst)
+                 CHAT: responses_to_chat, DEVIN: responses_to_chat, COPILOT: responses_to_chat}.get(dst)
     return from_resp(to_resp(items)) if to_resp and from_resp else None
 
 def get(name: str | None) -> Any:

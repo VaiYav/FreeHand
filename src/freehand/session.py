@@ -28,7 +28,7 @@ from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DEFAULT_MODEL = "gpt-6.1-sol"
 DEFAULT_MODELS = {providers.RESPONSES: DEFAULT_MODEL, providers.ANTHROPIC: "claude-opus-5-5", providers.CHAT: None,
-                  providers.COPILOT: "auto"}
+                  providers.DEVIN: "swe-2-1-medium", providers.COPILOT: "auto"}
 DEFAULT_CATALOG_URL = "https://models.dev/api.json"
 TRASHED_AT = ".trashed-at"
 # Appended to the system prompt in web and desktop sessions only, the interfaces that render Markdown images; the
@@ -59,6 +59,8 @@ SERVICES: dict[str, dict[str, Any]] = {
     "anthropic": {"label": "Anthropic", "provider": providers.ANTHROPIC, "api_key_env": "ANTHROPIC_API_KEY"},
     "openrouter": {"label": "OpenRouter", "provider": providers.CHAT, "api_key_env": "OPENROUTER_API_KEY",
                    "api_base": "https://openrouter.ai/api/v1", "model": "anthropic/claude-opus-5.5"},
+    "devin": {"label": "Devin", "provider": providers.DEVIN, "api_key_env": "DEVIN_API_KEY",
+              "api_base": "https://server.codeium.com", "model": "swe-2-1-medium"},
     "gemini": {"label": "Google Gemini", "provider": providers.CHAT, "api_key_env": "GEMINI_API_KEY",
                "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
                "model": "gemini-4-neon"},
@@ -397,6 +399,12 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
     env = str(cfg.get("api_key_env") or prov.api_key_env)
     if mode == "google":
         return auth.google_problem()
+    if name == providers.DEVIN:
+        from freehand.runtime import devinconnect
+        if providers.api_key(env) or devinconnect.load_api_key():
+            return None
+        return ("No Devin credential. Run `devin auth login` in the Devin CLI, set DEVIN_API_KEY, "
+                "or paste a key with `freehand login devin`.")
     if mode == "none" or name == providers.CHAT:
         return None
     if str(cfg.get("api_base") or prov.api_base).rstrip("/") != prov.api_base.rstrip("/"):
@@ -427,7 +435,13 @@ def models_cache() -> dict[str, Any]:
 def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
                    timeout: float = 60) -> list[dict[str, Any]]:
     """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
-    if provider == providers.ANTHROPIC:
+    if provider == providers.DEVIN:
+        from freehand.runtime import devinconnect
+        key = token or devinconnect.load_api_key()
+        if not key:
+            raise auth.NeedLogin("not signed in to Devin; run `devin auth login` or set DEVIN_API_KEY")
+        models = [{"slug": uid, "display_name": uid} for uid in devinconnect.fetch_model_uids(key, timeout=timeout)]
+    elif provider == providers.ANTHROPIC:
         with providers.anthropic_client(token, api_base, max_retries=0, timeout=timeout) as client:
             # One page is enough for discovery; iterating the SDK pager can issue unbounded requests.
             models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,

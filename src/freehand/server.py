@@ -496,6 +496,9 @@ class Hub:
         saved = store.api_keys()
         for name, (label, prov, env) in KEYS.items():
             source = "environment" if os.environ.get(env) else "saved" if saved.get(env) else ""
+            if name == "devin" and not source:
+                from freehand.runtime import devinconnect
+                source = "Devin CLI" if devinconnect.load_api_key() else ""
             rows.append({"id": name, "label": label, "name": session.SERVICES[name]["label"], "present": bool(source),
                          "source": source, "detail": env, "provider": prov,
                          "primary": name in ("openai", "anthropic")})

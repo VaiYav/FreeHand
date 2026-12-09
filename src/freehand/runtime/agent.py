@@ -53,6 +53,7 @@ except ImportError:
 try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
     from . import providers as _providers
+    from . import devinconnect as _devinconnect
     from . import compaction as _compaction
     from . import progress as _progress
     from . import shellenv as _shellenv
@@ -61,6 +62,7 @@ except ImportError:                    # run as a script (container mode): its o
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
     import providers as _providers  # noqa: E402
+    import devinconnect as _devinconnect  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
@@ -1100,6 +1102,10 @@ class Agent:
             return _auth.Store().access_token(force_refresh), "chatgpt"
         if mode in ("auto", "api_key"):
             key = _providers.api_key(self.cfg.get("api_key_env") or self.provider.api_key_env)
+            if key:
+                return key, "api_key"
+        if self.provider.name == _providers.DEVIN:
+            key = _devinconnect.load_api_key()
             if key:
                 return key, "api_key"
         return None, "none"

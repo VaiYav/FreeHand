@@ -26,6 +26,7 @@ KEY_SERVICES = {
     "openai": ("OpenAI", providers.RESPONSES, "OPENAI_API_KEY"),
     "anthropic": ("Anthropic", providers.ANTHROPIC, "ANTHROPIC_API_KEY"),
     "openrouter": ("OpenRouter", providers.CHAT, "OPENROUTER_API_KEY"),
+    "devin": ("Devin", providers.DEVIN, "DEVIN_API_KEY"),
     "gemini": ("Google Gemini", providers.CHAT, "GEMINI_API_KEY"),
     "deepseek": ("DeepSeek", providers.CHAT, "DEEPSEEK_API_KEY"),
     "kimi": ("Moonshot Kimi", providers.CHAT, "MOONSHOT_API_KEY"),
@@ -262,9 +263,27 @@ def login_copilot(args: argparse.Namespace) -> int:
     return 0
 
 
+def login_devin(args: argparse.Namespace) -> int:
+    """Use the Devin CLI credential in place; unlike API keys it is not copied into Freehand's auth store."""
+    from freehand.runtime import devinconnect
+    if devinconnect.load_api_key():
+        print("Devin credential found (DEVIN_API_KEY or the Devin CLI credential store); nothing was copied.")
+        if args.default:
+            from freehand import session
+            session.set_default_provider(providers.DEVIN, session.service_settings("devin"))
+            print("Provider of new sessions: devin.")
+        else:
+            print("Use `freehand --provider devin`, or sign in with --default for new sessions.")
+        return 0
+    return login_key(args, *KEY_SERVICES["devin"])
+
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     if args.service == "copilot" and not args.key_env:
         return login_copilot(args)
+    if args.service == "devin" and not args.key_env:
+        return login_devin(args)
     if args.service in GOOGLE_SERVICES and not args.key_env:
         return login_google(args)
     target = key_target(args)
@@ -351,6 +370,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"API key {name}: {where}")
     if not found:
         print("No API keys (`freehand login openai`, `freehand login anthropic`, or the environment).")
+    from freehand.runtime import devinconnect
+    devin_ready = bool(devinconnect.load_api_key())
+    if devin_ready:
+        print("Devin: credential available (DEVIN_API_KEY or Devin CLI credential store).")
     from freehand.runtime import copilot
     copilot_ready = copilot.ready()
     if copilot_ready:
@@ -359,7 +382,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"Provider of new sessions: {settings.get('provider') or providers.RESPONSES}"
           + (" (through the gateway in config.json)" if session.gateway() else ""))
     print(f"Credentials: {store.path}")
-    return 0 if signed_in or found or copilot_ready else 1
+    return 0 if signed_in or found or copilot_ready or devin_ready else 1
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -405,10 +428,13 @@ def cmd_models(args: argparse.Namespace) -> int:
             session.refresh_models(token, base, timeout=5)
         else:
             key = providers.api_key(env)
+            if name == providers.DEVIN and not key:
+                from freehand.runtime import devinconnect
+                key = devinconnect.load_api_key()
             if not key and base.rstrip("/") == prov.api_base.rstrip("/"):
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
-            if name == providers.ANTHROPIC:
+            if name in (providers.ANTHROPIC, providers.DEVIN):
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
                           for m in session.refresh_models(key, base, name, timeout=5)]
             else:

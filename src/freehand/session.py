@@ -557,6 +557,12 @@ def model_metadata(model: str, *, cache: dict[str, Any] | None = None) -> dict[s
     return modelmetadata.clean(metadata)
 
 
+def _home_provider() -> str:
+    """The provider an unconfigured session starts at: Devin where its credential exists, else upstream's OpenAI."""
+    from freehand.runtime import devinconnect
+    return providers.DEVIN if devinconnect.load_api_key() else providers.RESPONSES
+
+
 def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """The config.json a session started in *cwd* now would get: the settings, the gateway's route, the overrides."""
     settings = load_settings()
@@ -568,8 +574,10 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     if gw:
         model = str((overrides or {}).get("model") or settings.get("model") or DEFAULT_MODEL)
         route = {"model": model, **gateway_route(model, gw)}
+    # this fork's home provider is Devin where its credential exists (the CLI sign-in or DEVIN_API_KEY);
+    # without one the upstream OpenAI default stands, since Devin could not sign a request anyway
     name = ((route or {}).get("provider") or (overrides or {}).get("provider")
-            or settings.get("provider") or providers.RESPONSES)
+            or settings.get("provider") or _home_provider())
     prov = providers.get(name)
     config: dict[str, Any] = {"provider": name, "model": DEFAULT_MODELS.get(name),
                               "reasoning_effort": DEFAULT_CONFIG["reasoning_effort"], "workdir": str(cwd),
@@ -577,7 +585,7 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
                               "api_key_env": prov.api_key_env, "retry_budget_s": RETRY_BUDGET_S}
     if prov.api_base:
         config["api_base"] = prov.api_base
-    same = bool(route) or (settings.get("provider") or providers.RESPONSES) == name
+    same = bool(route) or (settings.get("provider") or _home_provider()) == name
     config.update({k: v for k, v in settings.items() if k in USER_SETTINGS and (same or k not in PROVIDER_SETTINGS)})
     config.update(route or {})
     if interactive:

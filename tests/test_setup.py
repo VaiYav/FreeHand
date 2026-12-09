@@ -47,10 +47,15 @@ def test_a_setting_is_saved_next_to_the_others(isolated_home):
 # ---- credentials --------------------------------------------------------------------------------------------------- #
 def test_print_mode_without_credentials_says_how_to_get_them_and_sends_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("DEVIN_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
     assert cli.main(["-p", "say hi"]) == 2
     err = capsys.readouterr().err
     assert "freehand login " in err and "freehand login openai" in err and "freehand login anthropic" in err
+    # the fork's own provider says how it signs in when it is asked for explicitly
+    assert cli.main(["--provider", "devin", "-p", "say hi"]) == 2
+    err = capsys.readouterr().err
+    assert "devin auth login" in err and "freehand login devin" in err
     assert cli.main(["--provider", "anthropic", "-p", "say hi"]) == 2
     assert "freehand login anthropic" in capsys.readouterr().err
     assert not list(session.sessions_dir().iterdir())                         # no session is left behind
@@ -76,6 +81,7 @@ def test_a_saved_api_key_signs_requests_and_is_never_printed(tmp_path, monkeypat
     srv = FakeResponses([[say("hi")]])
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(tmp_path)
         assert cli.main(["-p", "say hi"]) == 0
         assert srv.headers[0]["Authorization"] == "Bearer sk-saved-key"
@@ -119,6 +125,7 @@ def test_a_key_for_another_service_is_saved_under_the_name_config_json_uses(monk
 
 def test_a_message_without_credentials_is_kept_in_the_input_and_nothing_is_sent(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    session.save_setting("provider", providers.RESPONSES)                     # the key below is an OpenAI one
     auth.Store().set_api_key("OPENAI_API_KEY", "sk-about-to-go")              # so the session starts at the input
     d = session.create(tmp_path, interactive=True)
     drv = Driver(d, tmp_path)
@@ -189,6 +196,7 @@ def test_print_mode_expands_slash_commands_that_are_messages(tmp_path, monkeypat
     srv = FakeResponses([[say("one")], [say("two")], [say("three")], [say("four")]])
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(work)
         assert cli.main(["-p", "/fix-issue 42"]) == 0                     # a new session's task
         assert cli.main(["-c", "-p", "/review"]) == 0                     # a message to an earlier session
@@ -210,6 +218,7 @@ def test_print_mode_uses_a_trusted_projects_commands(tmp_path, monkeypatch):
     srv = FakeResponses([[say("done")]])
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(tmp_path)
         assert cli.main(["-p", "/theirs now"]) == 0
     finally:
@@ -222,6 +231,7 @@ def test_print_mode_continues_the_last_session_of_the_directory(tmp_path, monkey
     srv = FakeResponses([[say("first done")], [say("The second answer.")]])
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(tmp_path)
         assert cli.main(["-p", "first task"]) == 0
         assert cli.main(["-c", "--model", "other-model", "-p", "and now this"]) == 0
@@ -244,6 +254,7 @@ def test_print_mode_resume_gets_a_full_max_turns_budget(tmp_path, monkeypatch, c
     srv = FakeResponses(script)
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(tmp_path)
         assert cli.main(["-p", "first task", "--json"]) == 0
         first = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
@@ -275,6 +286,7 @@ def test_print_mode_reads_the_task_from_standard_input(tmp_path, monkeypatch, ca
     srv = FakeResponses([[say("read it")]])
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(sys, "stdin", io.StringIO("explain this failure:\nTraceback ...\n"))
         assert cli.main(["-p", "-"]) == 0
@@ -290,6 +302,7 @@ def test_the_json_stream_opens_with_the_session_and_closes_with_the_result(tmp_p
     srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("said hi")], [say("Again.")]])
     try:
         session.save_setting("api_base", srv.url)
+        session.save_setting("provider", providers.RESPONSES)
         monkeypatch.chdir(tmp_path)
         assert cli.main(["-p", "say hi", "--json"]) == 0
         first = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
@@ -323,3 +336,13 @@ def test_signing_in_over_ssh_says_how_the_browser_gets_back_and_opens_none(monke
     monkeypatch.delenv("SSH_CONNECTION")
     monkeypatch.delenv("SSH_TTY", raising=False)
     assert cli.remote_sign_in() is None or "container" in cli.remote_sign_in()
+
+
+def test_the_unconfigured_provider_is_devin_where_its_credential_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVIN_CREDENTIALS", str(tmp_path / "creds.toml"))
+    (tmp_path / "creds.toml").write_text('windsurf_api_key = "sk-test"\n')
+    assert session.new_config(tmp_path, interactive=False)["provider"] == "devin"
+    (tmp_path / "creds.toml").write_text('')
+    assert session.new_config(tmp_path, interactive=False)["provider"] == "openai-responses"
+    monkeypatch.setenv("DEVIN_API_KEY", "sk-env")
+    assert session.new_config(tmp_path, interactive=False)["provider"] == "devin"

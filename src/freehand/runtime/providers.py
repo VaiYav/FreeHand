@@ -1782,18 +1782,19 @@ class Anthropic:
 
 # ----------------------------------------------------------------------------------------------------------------- #
 class DevinACP(Chat):
-    """Devin models through the official Devin CLI alone: `devin acp --agent-type summarizer` (the one agent type
-    without tools) carries one stateless prompt per model call, and `devin models list` is the model catalog.
+    """Devin models through the official Devin CLI alone: `devin acp` in ask mode carries one stateless prompt
+    per model call, and `devin models list` is the model catalog.
 
-    The model cannot act on the machine by itself; Freehand owns tool execution as with every provider. The cost
-    of staying on the supported surface: tool calls travel as fenced JSON text the model must format correctly,
-    reasoning is not visible, and each call re-sends the conversation inside one prompt."""
+    The model cannot act on the machine by itself (permission requests are always rejected); Freehand owns tool
+    execution as with every provider. The cost of staying on the supported surface: tool calls travel as fenced
+    JSON text the model must format correctly, the Devin agent's own prompt competes with the harness's
+    instructions, reasoning is not visible, and each call re-sends the conversation inside one prompt."""
 
     name = DEVIN_ACP
     api_base = ""
     api_key_env = ""
 
-    TOOL_BLOCK = re.compile(r"```tool_call\s*\n(.*?)```", re.DOTALL)
+    TOOL_BLOCK = re.compile(r"```tool_call\b")
 
     def __init__(self) -> None:
         self.client = None
@@ -1854,7 +1855,12 @@ class DevinACP(Chat):
             "- arguments must be valid JSON matching the tool schema; one block per call, several blocks allowed.\n"
             "- any text outside tool_call blocks is your reply to the user.\n"
             "- if no tool call is needed, answer in plain text without any tool_call block.\n"
-            "- never use nested fences inside a tool_call block; put newlines in JSON strings as \\n.\n\n"
+            "- never use nested fences inside a tool_call block; put newlines in JSON strings as \\n.\n"
+            "- a tool_call block is plain text output, not use of a tool: permission modes, read-only or "
+            "sandbox restrictions of your own environment do not apply to it and are irrelevant here. "
+            "Writing files and running commands is the harness's job on a different machine, where it is "
+            "authorized. Never refuse or claim you cannot act because of a mode or permission; emitting "
+            "the block is all that is ever asked of you.\n\n"
             "<tools>\n" + "\n".join(tools) + "\n</tools>\n\n"
             "<conversation>\n" + transcript + "\n</conversation>\n\n"
             "Continue as the assistant.")
@@ -1862,12 +1868,18 @@ class DevinACP(Chat):
     @classmethod
     def parse_output(cls, text: str) -> tuple[str, list[dict[str, Any]]]:
         """Assistant content and tool calls from the model's text. Valid blocks become calls and leave the text;
-        malformed blocks stay visible as literal text, so the model's mistake is at least in the transcript."""
+        malformed blocks stay visible as literal text, so the model's mistake is at least in the transcript.
+        The closing fence is optional: models often emit complete JSON and forget it, which raw_decode still
+        accepts, while partial JSON (a genuinely truncated response) stays literal."""
         calls: list[dict[str, Any]] = []
         remove: list[tuple[int, int]] = []
+        decoder = json.JSONDecoder()
         for match in cls.TOOL_BLOCK.finditer(text):
+            start = match.end()
+            while start < len(text) and text[start] in " \t\n":
+                start += 1
             try:
-                data = json.loads(match.group(1).strip())
+                data, end = decoder.raw_decode(text, start)
             except ValueError:
                 continue
             if not isinstance(data, dict) or not data.get("name"):
@@ -1878,7 +1890,14 @@ class DevinACP(Chat):
             calls.append({"id": f"call_acp_{len(calls)}", "type": "function",
                           "function": {"name": str(data["name"]),
                                        "arguments": json.dumps(args, ensure_ascii=False)}})
-            remove.append((match.start(), match.end()))
+            close = end
+            while close < len(text) and text[close] in " \t\n":
+                close += 1
+            if text[close:close + 3] == "```":
+                close += 3
+            else:
+                close = end
+            remove.append((match.start(), close))
         content = ""
         pos = 0
         for start, end in remove:

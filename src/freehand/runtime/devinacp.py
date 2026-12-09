@@ -119,8 +119,9 @@ class DevinACPClient:
         if not session_id:
             raise ACPError("session/new returned no sessionId")
         try:
-            # ask mode: no writes, no shell; read-only tools still work, which the harness prompt forbids in text.
-            self._request("session/set_mode", {"sessionId": session_id, "modeId": "ask"}, timeout=15)
+            # smart mode, not ask: ask mode's read-only framing makes the model refuse to emit tool_call
+            # blocks at all, while here permission requests for its own tools are still always rejected.
+            self._request("session/set_mode", {"sessionId": session_id, "modeId": "smart"}, timeout=15)
         except ACPError:
             pass
         return str(session_id)

@@ -197,3 +197,25 @@ def test_send_uses_parsed_tool_calls_and_usage(fake_devin, monkeypatch):
     assert result["usage"]["input_tokens"] == 100
     assert result["usage"]["input_tokens_details"]["cached_tokens"] == 80
     p.close()
+
+
+def test_parse_output_accepts_a_complete_block_without_closing_fence():
+    text = 'running it\n```tool_call\n{"name": "bash", "arguments": {"command": "echo hi\\nthere"}}'
+    content, calls = providers.DevinACP.parse_output(text)
+    assert len(calls) == 1
+    assert json.loads(calls[0]["function"]["arguments"])["command"] == "echo hi\nthere"
+    assert "tool_call" not in content and content == "running it"
+
+
+def test_parse_output_leaves_truncated_json_literal():
+    text = '```tool_call\n{"name": "bash", "arguments": {"command": "echo'
+    content, calls = providers.DevinACP.parse_output(text)
+    assert calls == [] and "```tool_call" in content
+
+
+def test_parse_output_two_blocks_one_unclosed():
+    text = ('```tool_call\n{"name": "bash", "arguments": {"command": "a"}}\n```\n'
+            'then\n```tool_call\n{"name": "bash", "arguments": {"command": "b"}}')
+    content, calls = providers.DevinACP.parse_output(text)
+    assert len(calls) == 2
+    assert "then" in content and "tool_call" not in content

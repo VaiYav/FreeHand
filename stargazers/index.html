@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Stargazers · Freehand</title>
+<meta name="description" content="Thank you to everyone who starred Freehand on GitHub.">
+<meta name="theme-color" content="#ffffff">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Freehand">
+<meta property="og:title" content="Thank you, Freehand stargazers">
+<meta property="og:url" content="https://microsoft.github.io/FreeHand/stargazers/">
+<meta property="og:image" content="https://microsoft.github.io/FreeHand/social-preview.png">
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="../favicon-32.png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+<style>
+html{-webkit-text-size-adjust:100%}
+:root{--bg:#ffffff;--grid:#e3ebf6;--ink:#25282e;--muted:#636872;--hair:#d5d9df;--fh:#d92a5e;--hl:#ffe872;
+  --fhg:linear-gradient(90deg,#ff8a2a 0%,#ff4a4a 22%,#ff4d8d 42%,#d43dd0 58%,#7a4dff 76%,#3a78ff 100%);
+  --hand:"Caveat","Bradley Hand","Comic Sans MS",cursive;--ui:"Newsreader","Iowan Old Style",Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:26px 26px;
+  color:var(--ink);font-family:var(--ui);font-size:19px;line-height:1.55;padding:0 max(20px,env(safe-area-inset-right,0px)) 100px max(20px,env(safe-area-inset-left,0px));-webkit-font-smoothing:antialiased}
+.w{max-width:1080px;margin-inline:auto}
+p{margin:0}
+.top{padding-block:20px 0;line-height:0;display:flex;justify-content:space-between;align-items:center;gap:20px}
+.top a{line-height:0;min-width:0;flex-shrink:1}
+.top img{height:35.8248px;width:auto;min-width:0;object-fit:contain}
+.top a img{max-width:100%}
+.top img.fh{height:55.2px}
+header{text-align:center;padding:72px 0 8px}
+h1{font-family:var(--hand);font-weight:700;font-size:clamp(54px,10vw,120px);line-height:.95;margin:0;transform:rotate(-2deg)}
+h1 em{font-style:normal;background:var(--fhg);-webkit-background-clip:text;background-clip:text;color:transparent;padding-right:.08em}
+.lead{max-width:620px;text-wrap:balance;margin:30px auto 0;color:var(--muted)}
+.big{font-family:var(--ui);font-weight:600;font-variant-numeric:tabular-nums lining-nums;letter-spacing:-.025em;font-size:clamp(46px,6vw,68px);line-height:1;margin-top:34px}
+.big small{display:block;font:700 28px/1.2 var(--hand);letter-spacing:0;color:var(--muted);margin-top:6px}
+h2{font-family:var(--hand);font-weight:700;font-size:clamp(34px,4.4vw,48px);line-height:1;margin:84px 0 26px;text-align:center}
+h2 span{background:linear-gradient(transparent 55%,var(--hl) 55%);padding-inline:4px}
+#chart{display:block;margin:0 auto;overflow:visible;max-width:100%}
+#chart text{font-family:var(--ui);font-size:13px;fill:var(--muted)}
+#chart .ann{font-family:var(--hand);font-size:26px;font-weight:700;fill:#3a78ff}
+.ctl{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px 22px;margin-bottom:10px}
+.ctl input,.ctl select{font:17px var(--ui);color:var(--ink);background:#fff;border:0;border-bottom:1.5px solid var(--ink);padding:8px 8px;min-height:44px;border-radius:0;outline:0}
+.ctl input{width:min(300px,100%)}
+.ctl input:focus,.ctl select:focus{border-bottom-color:var(--fh)}
+.count{text-align:center;font-size:14px;color:var(--muted);margin:0 0 26px}
+#wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:10px}
+#wall a{display:block;aspect-ratio:1;border-radius:50%;overflow:hidden;background:#eef1f5;box-shadow:0 0 0 1.5px var(--hair);transition:transform .15s,box-shadow .15s}
+#wall a:hover,#wall a:focus-visible{transform:scale(1.14) rotate(-3deg);box-shadow:0 0 0 2.5px var(--fh);outline:0}
+#wall img{width:100%;height:100%;display:block}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:#fff;font:14px var(--ui);padding:4px 9px;border-radius:6px;white-space:nowrap;opacity:0;transition:opacity .1s;z-index:9}
+#tip b{font-weight:600}
+.empty{text-align:center;font:700 30px var(--hand);color:var(--muted);padding:30px 0}
+.note{font-size:13px;color:var(--muted);text-align:center;max-width:640px;margin:56px auto 0;line-height:1.6}
+.note a{color:inherit;text-decoration-color:var(--fh);text-underline-offset:3px}
+.back{display:block;width:max-content;margin:28px auto 0;font:700 30px var(--hand);color:var(--ink);text-decoration:none}
+.back:hover{color:var(--fh)}
+:focus-visible{outline:2px solid var(--fh);outline-offset:3px}
+@media (max-width:640px){header{padding-top:52px}#wall{grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:7px}h2{margin-top:56px}}
+</style>
+</head>
+<body>
+<div class="w">
+<p class="top"><a href="../" aria-label="Freehand home"><img class="fh" src="../freehand-logo.svg" alt="Freehand" width="139" height="40"></a><img class="ms-top" src="../ms-logo.svg" alt="Microsoft" width="103" height="22"></p>
+
+<header>
+  <h1>Thank you, <em>stargazers</em></h1>
+  <p class="lead">Every star helped Freehand reach more people. Here is everyone who starred <a href="https://github.com/microsoft/FreeHand" target="_blank" rel="noopener" style="color:inherit;text-decoration-color:var(--fh);text-underline-offset:3px">microsoft/FreeHand</a>.</p>
+  <p class="big" id="total">&nbsp;<small>stars and counting</small></p>
+</header>
+
+<h2><span>Stars over time</span></h2>
+<svg id="chart" role="img" aria-label="Cumulative GitHub stars of Freehand by day"></svg>
+
+<h2><span>Everyone who starred</span></h2>
+<div class="ctl">
+  <input id="q" type="search" placeholder="Find your GitHub username…" autocomplete="off" aria-label="Search by GitHub username">
+  <select id="sort" aria-label="Order"><option value="new">Newest first</option><option value="old">Earliest first</option></select>
+</div>
+<p class="count" id="count"></p>
+<div id="wall"></div>
+<div id="more"></div>
+
+<p class="note">From the public GitHub stargazer list of microsoft/FreeHand: username and avatar only, last updated <span id="upd"></span>.
+  Removing your star removes you here at the next update.</p>
+<a class="back" href="../">← Back to Freehand</a>
+</div>
+<div id="tip"></div>
+
+<script>
+(function(){
+  var $=function(id){return document.getElementById(id)};
+  var fmt=function(n){return n.toLocaleString('en-US')};
+  fetch('stargazers.json').then(function(r){return r.json()}).then(function(D){
+    var A=D.stargazers;
+    $('upd').textContent=D.updated;
+    $('total').firstChild.textContent=fmt(A.length);
+
+    function chart(){
+    // Cumulative stars per day, drawn as a pencil line on the page's grid.
+    var DAY=864e5,t=function(s){return Date.parse(s+'T00:00:00Z')};
+    var d0=t(A[0][2]),d1=t(D.updated),n=Math.round((d1-d0)/DAY)+1,cum=new Array(n).fill(0);
+    A.forEach(function(e){cum[Math.round((t(e[2])-d0)/DAY)]++});
+    for(var i=1;i<n;i++)cum[i]+=cum[i-1];
+    var W=Math.min(900,$('chart').parentNode.clientWidth),H=W<600?240:300,L=44,R=W<600?14:24,T=W<600?40:16,B=34,top=Math.ceil(A.length*1.1/2000)*2000;
+    var x=function(i){return L+i/(n-1)*(W-L-R)},y=function(v){return T+(1-v/top)*(H-T-B)};
+    var s='',k;
+    for(k=0;k<=top;k+=top/4){s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(k)+'" y2="'+y(k)+'" stroke="#d5d9df" stroke-dasharray="3 5"/>'+
+      '<text x="'+(L-10)+'" y="'+(y(k)+4)+'" text-anchor="end">'+(k>=1000?k/1000+'k':k)+'</text>'}
+    var step=Math.max(7,Math.ceil(n/(W<600?3:7)/7)*7);
+    for(i=0;i<n;i+=step){var d=new Date(d0+i*DAY);
+      s+='<text x="'+x(i)+'" y="'+(H-8)+'" text-anchor="middle">'+d.toLocaleString('en',{month:'short',day:'numeric',timeZone:'UTC'})+'</text>'}
+    var p=cum.map(function(v,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(v).toFixed(1)}).join('');
+    s+='<path d="'+p+'L'+x(n-1)+','+y(0)+'L'+x(0)+','+y(0)+'Z" fill="url(#ar)" opacity=".16"/>';
+    s+='<path d="'+p+'" fill="none" stroke="url(#ln)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" filter="url(#rough)"/>';
+    s+='<circle cx="'+x(n-1)+'" cy="'+y(cum[n-1])+'" r="6" fill="#3a78ff"/>';
+    s+='<text class="ann" x="'+(x(n-1)-12)+'" y="'+(y(cum[n-1])-14)+'" text-anchor="end">'+fmt(cum[n-1])+'</text>';
+    $('chart').setAttribute('viewBox','0 0 '+W+' '+H);$('chart').setAttribute('width',W);$('chart').setAttribute('height',H);$('chart').innerHTML='<defs><linearGradient id="ln" x1="0" x2="1"><stop offset="0" stop-color="#ff8a2a"/><stop offset=".42" stop-color="#ff4d8d"/><stop offset=".76" stop-color="#7a4dff"/><stop offset="1" stop-color="#3a78ff"/></linearGradient>'+
+      '<linearGradient id="ar" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#ff4d8d"/><stop offset="1" stop-color="#ff4d8d" stop-opacity="0"/></linearGradient>'+
+      '<filter id="rough" x="-2%" y="-5%" width="104%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".04" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.6"/></filter></defs>'+s;
+
+    }
+    chart();var rz;addEventListener('resize',function(){clearTimeout(rz);rz=setTimeout(chart,150)});
+    // Avatar wall, rendered in batches as the reader scrolls.
+    var wall=$('wall'),tip=$('tip'),list=[],shown=0,BATCH=420;
+    function apply(){
+      var q=$('q').value.trim().toLowerCase(),old=$('sort').value==='old';
+      list=A.filter(function(e){return !q||e[0].toLowerCase().indexOf(q)>=0});
+      if(!old)list=list.slice().reverse();
+      $('count').textContent=q?fmt(list.length)+' match'+(list.length===1?'':'es'):fmt(list.length)+' stargazers';
+      wall.innerHTML=list.length?'':'<p class="empty" style="grid-column:1/-1">No one by that name yet. Star the repo and check back!</p>';
+      shown=0;more();
+    }
+    function more(){
+      var f=document.createDocumentFragment();
+      list.slice(shown,shown+BATCH).forEach(function(e){
+        var a=document.createElement('a');a.href='https://github.com/'+e[0];a.target='_blank';a.rel='noopener';
+        a.dataset.u=e[0];a.dataset.d=e[2];a.setAttribute('aria-label','@'+e[0]);
+        a.innerHTML='<img loading="lazy" decoding="async" alt="" width="54" height="54" src="https://avatars.githubusercontent.com/u/'+e[1]+'?s=96&v=4">';
+        f.appendChild(a)});
+      wall.appendChild(f);shown+=BATCH;
+    }
+    new IntersectionObserver(function(es){if(es[0].isIntersecting&&shown<list.length)more()},{rootMargin:'900px'}).observe($('more'));
+    wall.addEventListener('mouseover',function(e){var a=e.target.closest('a');if(!a)return;
+      tip.innerHTML='<b>@'+a.dataset.u+'</b> · starred '+a.dataset.d;tip.style.opacity=1});
+    wall.addEventListener('mousemove',function(e){tip.style.left=Math.min(e.clientX+12,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=(e.clientY+16)+'px'});
+    wall.addEventListener('mouseout',function(){tip.style.opacity=0});
+    var to;$('q').addEventListener('input',function(){clearTimeout(to);to=setTimeout(apply,150)});
+    $('sort').addEventListener('change',apply);
+    apply();
+  });
+})();
+</script>
+<style id="aos-host">.top .aos{margin-left:auto;margin-right:18px;line-height:1}.top .aos .aos-btn{height:auto;padding:0 0 4px;gap:10px;border:0;border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;font:600 24px/1 "Segoe UI",-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.01em;color:#737373;transition:color .15s}.top .aos .aos-btn:hover,.top .aos.open .aos-btn{background:none;color:var(--ink)}.top .aos .aos-btn:focus-visible{outline:2px solid var(--fh);outline-offset:6px;border-radius:6px}.top .aos .aos-chev{width:12px;height:12px;margin-top:2px;opacity:.85}</style><!-- agentopt-series-js:start --><script src="../agentopt-series.js" data-current="Freehand" data-mount=".top" data-before=".ms-top" defer></script><!-- agentopt-series-js:end -->
+</body>
+</html>

@@ -173,11 +173,11 @@ def test_switching_providers_keeps_other_conversations_and_shows_supported_optio
     sid, sibling = wb.create(client), wb.create(client)
     real_efforts = session.model_efforts
 
-    def efforts(config, model=None):
+    def efforts(config, model=None, **options):
         target, _ = session.model_route(config, model)
-        return ["low", "max"] if target.get("connection_id") == b else real_efforts(config, model)
+        return ["low", "max"] if target.get("connection_id") == b else real_efforts(config, model, **options)
 
-    def speeds(config, model=None):
+    def speeds(config, model=None, **options):
         target, _ = session.model_route(config, model)
         return ["standard", "fast", "ultrafast"] if target.get("connection_id") == b else []
 

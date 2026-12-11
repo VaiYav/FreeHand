@@ -601,12 +601,18 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 #composer .bar .chip:hover { background: var(--hover); color: var(--ink); }
 #composer .bar #model { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); max-width: 60%; }
 #composer .bar #model .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#composer .bar .model-option { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--ink); }
+#composer .bar .option-label { color: var(--muted); }
+@container (max-width: 470px) {
+  #composer .bar .chip { padding-inline: 5px; }
+  #composer .bar .option-label { display: none; }
+}
 .model-logo { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; flex: none;
               background: var(--logo) center / contain no-repeat; }
 .model-logo.mono { background: currentColor; -webkit-mask: var(--logo) center / contain no-repeat;
                    mask: var(--logo) center / contain no-repeat; }
-#composer .bar #model .effort { color: var(--muted); white-space: nowrap; }
-#composer .bar #model .i { width: 14px; height: 14px; color: var(--faint); }
+#composer .bar .chip .i { width: 14px; height: 14px; color: var(--faint); }
+#composer .bar .model-option:disabled .i { display: none; }
 #thumbs { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0 8px; }
 #thumbs .image-thumb { position: relative; flex: none; width: 76px; height: 76px; margin: 0; }
 #thumbs .image-preview { display: block; width: 100%; height: 100%; padding: 4px; border: 1px solid var(--hair);
@@ -647,7 +653,8 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop button { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; padding: 5px 10px;
               border-radius: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .pop button:hover { background: var(--hover); }
-.pop [role="menuitem"]:focus-visible { outline: none; background: var(--press); }
+.pop :is([role="menuitem"], [role="menuitemradio"]):focus-visible { outline: none; background: var(--press); }
+.pop [role="menuitemradio"] .i { margin-left: auto; color: var(--ok); }
 .pop button.danger { color: var(--red); }
 .pop hr { border: 0; border-top: 1px solid var(--hair); margin: 4px 6px; }
 .pop .sub { font-size: 11.5px; color: var(--faint); padding: 4px 10px 2px; }
@@ -661,7 +668,7 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
                                 background: var(--bg); }
 .pop.branches-menu .branch-list { min-height: 0; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
 .pop.branches-menu .empty { color: var(--muted); font-size: 13px; padding: 10px; margin: 0; }
-/* the model chip's panel: a search, the models, the effort */
+/* Search and scroll the catalogs without moving the composer. */
 .pop.models { width: min(340px, calc(100vw - 16px)); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .pop.models input { width: 100%; padding: 7px 10px; border: 1px solid var(--hair); border-radius: 7px;
                     background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; outline: none; }
@@ -682,13 +689,6 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.models .model-list button.current { font-weight: 600; }
 .pop.models .model-list .i { width: 15px; height: 15px; flex: none; color: var(--violet); }
 .pop.models .empty { color: var(--muted); font-size: 13px; padding: 10px; margin: 0; }
-.pop.models :is(.efforts, .speeds) { border-top: 1px solid var(--hair); padding: 6px 4px 2px; }
-.pop.models :is(.efforts, .speeds) .sub { display: block; padding: 0 6px 6px; }
-.pop.models .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
-.pop.models .seg button { flex: 1; justify-content: center; padding: 4px 0; font-size: 12.5px; border-radius: 6px;
-                          color: var(--muted); }
-.pop.models .seg button:hover { background: none; color: var(--ink); }
-.pop.models .seg button.on { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.18); }
 
 /* ---- the drawer: diffs, the model's context ---- */
 #drawer { border-left: 1px solid var(--hair); background: var(--bg); display: flex; flex-direction: column;
@@ -1580,9 +1580,6 @@ dialog.settings .usage-model .amount { text-align: right; font-size: 13.5px; fon
 .pop.models :is(.model-list, .model-groups) button > .source { margin-left: auto; }
 .pop.models :is(.model-list, .model-groups) button > .star:not(.source + .star) { margin-left: auto; }
 .pop.models .model-heading { font-size: 11.5px; font-weight: 500; color: var(--faint); margin: 8px 10px 3px; }
-.pop.models .seg { background: var(--fill); border-radius: 9px; }
-.pop.models .seg button.on { background: var(--thumb); box-shadow: 0 1px 2px rgba(0, 0, 0, .1),
-  0 0 0 .5px rgba(0, 0, 0, .05); }
 
 /* the projects to work in: every one, the current ticked, where it is in grey */
 .pop.projects-menu { width: min(320px, calc(100vw - 16px)); padding: 6px; display: flex; flex-direction: column;

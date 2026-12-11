@@ -130,6 +130,8 @@ over the endpoint. No connection discovery or inference is automatically run mer
 The Models picker in the terminal (`/model`), browser and desktop shows models from signed-in providers and saved
 connections. Choose a provider's row to use it in the current conversation or the draft you are writing. Other
 conversations keep their own connection. Settings still controls the default for new conversations.
+In the browser and desktop composer, search the model picker by name or `provider:model`. Use the separate
+**Effort** and **Speed** controls to choose parameters supported by that model.
 
 Use `freehand models --all` to see qualified names for the terminal. For example:
 

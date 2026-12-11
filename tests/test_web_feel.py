@@ -110,13 +110,13 @@ def test_one_turn_has_no_rail_of_marks_beside_it(page):
 
 def test_the_model_in_use_is_listed_where_the_service_lists_none(page):
     page.eval("view.models = []; prefetchModels = async () => {}; view.next = {model: 'local-model'}; "
-              "pickModelAndEffort()")
+              "pickModel()")
     assert page.eval("[...document.querySelectorAll('.model-list button')].map(b => b.title)") == ["local-model"]
-    assert page.eval("document.querySelector('.model-list button .name').textContent") == "Local Model"
+    assert page.eval("document.querySelector('.model-list button .name').textContent") == "openai-responses: Local Model"
     assert "does not list its models" in page.eval("document.querySelector('.model-list .empty').textContent")
     assert page.eval("document.querySelectorAll('.model-list .star').length") == 1
     # nothing to list at all: nothing to star either
-    page.eval("closeMenus(); view.next = {model: ''}; view.overview.model = ''; pickModelAndEffort()")
+    page.eval("closeMenus(); view.next = {model: ''}; view.overview.model = ''; pickModel()")
     assert page.eval("document.querySelectorAll('.model-list button').length") == 0
     assert page.eval("document.querySelectorAll('.model-list .star').length") == 0
     page.eval("closeMenus()")
@@ -197,7 +197,7 @@ def test_chinese_covers_the_settings_pages_and_the_pickers(page):
     text = page.eval("document.querySelector('#dialog .pane').textContent")
     for english in ("thinking", "colours", "notification", "quiet", "hidden"):
         assert english not in text, english
-    page.eval("dialog.close(); view.models = ['alpha']; prefetchModels = async () => {}; pickModelAndEffort()")
+    page.eval("dialog.close(); view.models = ['alpha']; prefetchModels = async () => {}; pickModel()")
     page.wait_for("document.querySelector('.pop.models input').placeholder === '搜索模型'")
     page.wait_for("document.querySelector('.model-list .star').title.startsWith('加入收藏')")
     page.eval("closeMenus(); toast('archived: out of the list, and found by search', ['Undo', () => {}])")

@@ -35,7 +35,7 @@ def activate(client, page, cid):
 
 
 def picker(page):
-    page.eval("closeMenus(); pickModelAndEffort()")
+    page.eval("closeMenus(); pickModel()")
     page.wait_for("!view.modelsLoading")
     return page.eval("[...document.querySelectorAll('.model-list button')].map(b => b.title)")
 
@@ -169,17 +169,17 @@ def test_old_discovery_cannot_fill_or_finish_a_new_request_even_after_switching_
               "closeMenus(); window.realApi = api; window.modelRequests = []; "
               "api = (url, body) => /\\/models(?:\\?|$)/.test(url) "
               "? new Promise((resolve, reject) => modelRequests.push({url, resolve, reject})) : realApi(url, body); "
-              "view.models = null; void prefetchModels(); pickModelAndEffort()")
+              "view.models = null; void prefetchModels(); pickModel()")
     assert page.eval("document.querySelectorAll('.model-list button').length") == 0
     activate(client, page, b)
     page.eval("newConversation(); void 0")
     page.wait_for("modelRequests.length === 2")
     assert not page.eval("document.querySelector('.pop.models')")
-    page.eval("pickModelAndEffort()")
+    page.eval("pickModel()")
     assert page.eval("document.querySelectorAll('.model-list button').length") == 0
     page.eval(f"openSession({json.dumps(sid_a)})")
     page.wait_for("modelRequests.length === 3")
-    page.eval("pickModelAndEffort()")
+    page.eval("pickModel()")
     if failure:
         page.eval("modelRequests[0].reject(new Error('old service failed'))")
     else:
@@ -307,7 +307,7 @@ def test_discovery_from_a_new_default_cannot_be_shown_under_the_old_scope(client
     assert picker(page) == [CLAUDE, "shared"]
     page.eval("closeMenus()")
     assert connections.post(client, operation="activate", id=b)[0] == 200
-    page.eval("pickModelAndEffort()")
+    page.eval("pickModel()")
     page.wait_for(f"view.overview.model === {json.dumps(DEEPSEEK[0])} && !view.modelsLoading")
     assert not page.eval("document.querySelector('.pop.models')")
     assert picker(page) == [*DEEPSEEK, "shared"]

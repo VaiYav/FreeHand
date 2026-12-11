@@ -193,7 +193,7 @@ def test_the_conversation_picker_offers_the_saved_list_and_the_edit(client, chro
     sid = wb.create(client)
     start(chrome_page, client, sid)
     chrome_page.wait_for("!view.modelsLoading")
-    chrome_page.eval("pickModelAndEffort()")
+    chrome_page.eval("pickModel()")
     chrome_page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 2")
     assert chrome_page.eval(ROWS) == ["one", "two"]
     chrome_page.eval("closeMenus()")
@@ -212,7 +212,7 @@ def test_the_conversation_picker_offers_the_saved_list_and_the_edit(client, chro
     assert session.read_settings()["connections"][cid]["models"] == ["one", "two", "three"]
     chrome_page.eval("document.querySelector('[aria-label=\"Close settings\"]').click()")
     chrome_page.wait_for("!document.querySelector('dialog[open]')")
-    chrome_page.eval("pickModelAndEffort()")
+    chrome_page.eval("pickModel()")
     chrome_page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 3")
     assert chrome_page.eval(ROWS) == ["one", "two", "three"]
     assert client.hub.controller(sid).agent.meta["model_calls"] == 0
@@ -227,7 +227,7 @@ def test_the_new_session_page_offers_the_saved_list(client, chrome_page, monkeyp
     chrome_page.wait_for("!view.modelsLoading")
     chrome_page.eval("closeMenus(); newConversation()")
     chrome_page.wait_for("!view.session && Boolean(view.overview) && !view.modelsLoading")
-    chrome_page.eval("pickModelAndEffort()")
+    chrome_page.eval("pickModel()")
     chrome_page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 2")
     assert chrome_page.eval(ROWS) == ["one", "two"]
 
@@ -241,7 +241,7 @@ def test_a_pending_pick_survives_a_list_edit(client, chrome_page, monkeypatch):
     chrome_page.wait_for("!view.modelsLoading")
     chrome_page.eval("closeMenus(); newConversation()")
     chrome_page.wait_for("!view.session && Boolean(view.overview) && !view.modelsLoading")
-    chrome_page.eval("pickModelAndEffort()")
+    chrome_page.eval("pickModel()")
     chrome_page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 2")
     chrome_page.eval("closeMenus(); chooseNext('model', 'two')")
     chrome_page.wait_for("view.next?.model === 'two'")
@@ -252,7 +252,7 @@ def test_a_pending_pick_survives_a_list_edit(client, chrome_page, monkeypatch):
     chrome_page.wait_for("view.overview && !view.modelsLoading")
     assert chrome_page.eval("view.next?.model") == "two"
     assert chrome_page.eval("modelNow()") == "two"
-    chrome_page.eval("pickModelAndEffort()")
+    chrome_page.eval("pickModel()")
     chrome_page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 3")
     assert chrome_page.eval(ROWS) == ["one", "two", "six"]
 
@@ -276,7 +276,7 @@ def test_use_the_services_list_goes_back_to_discovery(client, chrome_page, monke
                          ".includes('No saved list')")
     chrome_page.eval("document.querySelector('[aria-label=\"Close settings\"]').click()")
     chrome_page.wait_for("!document.querySelector('dialog[open]')")
-    chrome_page.eval("pickModelAndEffort()")
+    chrome_page.eval("pickModel()")
     chrome_page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 2")
     assert chrome_page.eval(ROWS) == ["live-a", "live-b"]
 

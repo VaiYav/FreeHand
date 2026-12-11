@@ -235,11 +235,10 @@ See also the [interface controls guide](web-ui.md) for previews, code wrapping a
   to correct; a path such as `/usr/local/bin …` is sent. `!command` says it is running, and Esc stops it. Esc keeps
   what the model had written of its reply, for it to go on from. Math in replies ($…$, $$…$$, \(…\), \[…\]) is
   set as math.
-- **Model and effort.** The chip by the send button opens one panel: type to narrow the models (a name the
-  service does not list can still be used), ↑ ↓ and Enter pick one, and the reasoning effort is under them. The list
-  is fetched when the page opens and kept, so the panel does not wait for a gateway. A model's star (⌘D for the
-  highlighted one) keeps it among the favorites; favorites and recent choices are kept in this browser, separately
-  from model configuration.
+- **Model, effort and speed.** Open the model picker and search by model name or `provider:model`. Use ↑ ↓ and
+  Enter to select a result. You can also enter a model ID the service did not list. Star a model with ⌘D to keep it
+  among your favorites. Favorites and recent choices stay in this browser. The separate **Effort** and **Speed**
+  controls offer the choices supported by the selected model, including Standard, Fast and Ultrafast where available.
 - **Finding things.** ⌘K opens a switcher for sessions (including their contents), projects and existing interface
   actions; the shortcut button beside Settings opens it too. In the desktop app ⌘F finds
   words in the conversation, opening folded work where they are (⌘G for the next). ⇧⌘O starts a new session in a

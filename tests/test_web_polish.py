@@ -225,13 +225,13 @@ def test_the_model_picker_says_names_as_people_do_and_which_service_offers_each(
     page.wait_for("!view.modelsLoading")
     page.eval("view.overview.ready = true; view.overview.model = 'acme-gpt-6.1-sol'; "
               "view.models = ['acme-gpt-6.1-sol', 'relay-gpt-6.1-sol', 'claude-opus-5-5']; "
-              "prefetchModels = async () => {}; pickModelAndEffort()")
+              "prefetchModels = async () => {}; pickModel()")
     page.wait_for("Boolean(document.querySelector('.pop.models .model-list button'))")
     rows = page.eval("[...document.querySelectorAll('.pop.models .model-list button')].map(b => "
                      "[b.querySelector('.name').textContent, b.querySelector('.source')?.textContent || '', b.title])")
-    assert ["GPT-6.1 Sol", "acme", "acme-gpt-6.1-sol"] in rows
-    assert ["GPT-6.1 Sol", "relay", "relay-gpt-6.1-sol"] in rows
-    assert ["Claude Opus 5.5", "", "claude-opus-5-5"] in rows
+    assert ["openai-responses: GPT-6.1 Sol", "acme", "acme-gpt-6.1-sol"] in rows
+    assert ["openai-responses: GPT-6.1 Sol", "relay", "relay-gpt-6.1-sol"] in rows
+    assert ["openai-responses: Claude Opus 5.5", "", "claude-opus-5-5"] in rows
     # the tick sits by the current model's name, in green, so every service's word stays in one column
     assert page.eval("document.querySelector('.pop.models button.current .name').nextElementSibling"
                      ".classList.contains('i')")
@@ -578,7 +578,7 @@ def test_a_project_shows_a_closed_folder_when_folded_and_an_open_one_when_open(p
 
 def test_a_menu_opened_while_the_new_session_page_is_drawn_again_stays_open(page):
     # A project chosen draws the page at once and again when it has loaded; a menu opened in between stays open.
-    page.eval("pickModelAndEffort()")
+    page.eval("pickModel()")
     page.wait_for("Boolean(document.querySelector('.pop.models'))")
     page.eval("document.querySelector('.pop.models input').focus(); clearSession(true)")
     assert page.eval("Boolean(document.querySelector('.pop.models'))")

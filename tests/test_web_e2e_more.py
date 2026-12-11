@@ -608,9 +608,8 @@ def test_the_conversation_is_not_read_out_word_by_word_and_every_button_has_a_na
         stop(httpd, srv)
 
 
-def test_the_model_chip_opens_one_panel_at_once_with_the_models_and_the_effort(tmp_path, page, monkeypatch):
-    # A gateway's model list takes seconds. The page asks for it when it opens and the server keeps it, so the
-    # chip shows the models at once: a search, the list (the current one marked), a name it does not list, the effort.
+def test_the_model_chip_opens_a_searchable_model_list_without_effort_or_speed(tmp_path, page, monkeypatch):
+    # Prefetch gives the picker a searchable model list even when the gateway's catalog is slow.
     fetched = []
 
     def slow(cfg):
@@ -627,8 +626,8 @@ def test_the_model_chip_opens_one_panel_at_once_with_the_models_and_the_effort(t
         page.eval("$('model').click()")
         assert page.eval(names) == ["claude-haiku", "gpt-luna", "gpt-sol"]      # no wait: drawn in the click
         assert page.eval("document.activeElement.type") == "search"
-        assert page.eval("[...document.querySelectorAll('.pop.models .seg button')].map(b => b.textContent)") \
-            == ["Low", "Medium", "High", "Extra high", "Max"][:page.eval("view.overview.efforts.length")]
+        assert not page.eval("Boolean(document.querySelector('.pop.models button:not([role=option])'))")
+        assert not page.eval("Boolean(document.querySelector('.pop.efforts, .pop.speeds'))")
         page.call("Input.insertText", {"text": "gpt"})
         assert page.eval(names) == ["gpt-luna", "gpt-sol"]
         e2e._press(page, "ArrowDown", 40)
@@ -763,7 +762,7 @@ def test_the_effort_buttons_are_those_the_picked_model_takes(tmp_path, page, mon
                         lambda: {host: {"gpt-sol": "low high max", "gpt-luna": "none high", "gpt-fixed": ""}})
     monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: ["gpt-sol", "gpt-luna", "gpt-fixed", "gpt-other"])
     httpd, hub = serve(tmp_path, srv.url, page)
-    seg = "[...document.querySelectorAll('.pop.models .seg button')].map(b => b.textContent)"
+    choices = "[...document.querySelectorAll('.pop.efforts button')].map(b => b.textContent.trim())"
 
     def pick(model):
         page.eval("$('model').click()")
@@ -772,10 +771,10 @@ def test_the_effort_buttons_are_those_the_picked_model_takes(tmp_path, page, mon
                   f".find(b => b.title === '{model}').click()")
         page.wait_for(f"!document.querySelector('.pop') && $('model').title.startsWith('{model}')")
 
-    def offered(model):
-        page.eval("$('model').click()")
-        page.wait_for("document.querySelector('.pop.models')")
-        shown = page.eval(seg), page.eval("document.querySelector('.pop.models .efforts').textContent")
+    def offered():
+        page.eval("$('effort').click()")
+        page.wait_for("Boolean(document.querySelector('.pop.efforts'))")
+        shown = page.eval(choices)
         e2e._press(page, "Escape", 27)
         page.wait_for("!document.querySelector('.pop')")
         return shown
@@ -785,17 +784,15 @@ def test_the_effort_buttons_are_those_the_picked_model_takes(tmp_path, page, mon
         page.eval("setEffort('medium')")
         pick("gpt-sol")
         assert "reasoning effort Medium → High (gpt-sol takes Low, High, Max)" in page.eval("$('toasts').textContent")
-        assert offered("gpt-sol")[0] == ["Low", "High", "Max"]
-        assert page.eval("$('model').querySelector('.effort').textContent") == "High"
+        assert offered() == ["Low", "High", "Max"]
+        assert page.eval("$('effort-value').textContent") == "High"
         pick("gpt-luna")
-        assert offered("gpt-luna")[0] == ["Off", "On"]
-        assert page.eval("$('model').querySelector('.effort').textContent") == "On"
+        assert offered() == ["Off", "On"]
+        assert page.eval("$('effort-value').textContent") == "On"
         pick("gpt-fixed")
-        buttons, text = offered("gpt-fixed")
-        assert buttons == [] and "Set by the model" in text
-        assert page.eval("$('model').querySelector('.effort')") is None
+        assert page.eval("$('effort').hidden")
         pick("gpt-other")
-        assert offered("gpt-other")[0] == ["Low", "Medium", "High", "Extra high", "Max"]
+        assert offered() == ["Low", "Medium", "High", "Extra high", "Max"]
         assert not page.exceptions, f"JS exceptions: {page.exceptions}"
     finally:
         stop(httpd, srv)

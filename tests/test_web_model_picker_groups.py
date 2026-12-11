@@ -78,6 +78,18 @@ def choose_group(page, connection, model):
     page.wait_for(f"modelNow() === {json.dumps(model)} && !document.querySelector('.pop.models')")
 
 
+def option_labels(page, name):
+    page.eval(f"document.getElementById('{name}').click()")
+    assert page.eval("document.querySelectorAll('.pop').length") == 1
+    return page.eval(f"[...document.querySelectorAll('.pop.{name}s [role=menuitemradio]')]"
+                     ".map(b => b.textContent.trim())")
+
+
+def choose_option(page, name, label):
+    page.eval(f"[...document.querySelectorAll('.pop.{name}s button')]"
+              f".find(b => b.textContent.trim() === {json.dumps(label)}).click()")
+
+
 def clean(page):
     assert not page.exceptions, page.exceptions
     assert not page.console_errors, page.console_errors
@@ -183,24 +195,27 @@ def test_switching_providers_keeps_other_conversations_and_shows_supported_optio
 
     monkeypatch.setattr(session, "model_efforts", efforts)
     monkeypatch.setattr(session, "model_speeds", speeds)
-    start(page, client, sid)
-    open_picker(page, 3)
-    assert not page.eval("document.querySelector('.speeds button')")
-    page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
-    page.eval("document.querySelector('.pop.models input').focus()")
-    page.call("Input.insertText", {"text": "B:shared"})
-    assert page.eval("document.querySelector('.model-groups button.on .name').textContent") == "B: Shared"
+    gate = gate_models(monkeypatch, B_BASE)
+    try:
+        start(page, client, sid)
+        open_picker(page, 3)
+        assert page.eval("document.getElementById('speed').hidden")
+        assert not page.eval("Boolean(document.querySelector('.pop.models .efforts, .pop.models .speeds'))")
+        page.call("Input.insertText", {"text": "B:sha"})
+    finally:
+        gate.set()
+    page.wait_for("document.querySelector('.model-groups button.on .name')?.textContent === 'B: Shared'")
     e2e._press(page, "Enter", 13)
     page.wait_for(f"view.state.source === 'connection/{b}' && view.state.model === 'shared'")
     assert mp.picker(page) == ["shared", *DEEPSEEK]
-    assert page.eval("[...document.querySelectorAll('.efforts button')].map(b => b.textContent)") == ["Low", "Max"]
-    assert page.eval("[...document.querySelectorAll('.speeds button')].map(b => b.textContent)") == [
-        "Standard", "Fast", "Ultrafast",
-    ]
-    page.eval("document.querySelector('.speeds button:last-child').click()")
+    assert option_labels(page, "effort") == ["Low", "Max"]
+    assert option_labels(page, "speed") == ["Standard", "Fast", "Ultrafast"]
+    assert page.eval("document.querySelector('.pop.speeds [aria-checked=true]').textContent.trim()") == "Standard"
+    choose_option(page, "speed", "Ultrafast")
     page.wait_for("view.state.speed === 'ultrafast'")
-    mp.picker(page)
-    page.eval("document.querySelector('.efforts button:first-child').click()")
+    assert page.eval("document.getElementById('speed-value').textContent") == "Ultrafast"
+    assert option_labels(page, "effort") == ["Low", "Max"]
+    choose_option(page, "effort", "Low")
     page.wait_for("view.state.reasoning_effort === 'low'")
     cfg = client.hub.controller(sid).agent.cfg
     assert cfg["provider"] == "openai-chat" and cfg["api_base"] == B_BASE
@@ -222,24 +237,28 @@ def test_draft_devin_options_follow_the_selected_variant(client, chrome_page, mo
     new_page(page)
     mp.picker(page)
     page.wait_for("Boolean(document.querySelector('[data-source=devin][title=swe-2-1-medium-fast]'))")
-    choose_group(page, "devin", "swe-2-1-medium-fast")
+    page.call("Input.insertText", {"text": "devin:swe-2-1-medium-fast"})
+    assert page.eval("document.querySelector('.model-groups button.on').dataset.source") == "devin"
+    e2e._press(page, "Enter", 13)
+    page.wait_for("modelNow() === 'swe-2-1-medium-fast' && !document.querySelector('.pop.models')")
     assert page.eval("[effortNow(), speedNow()]") == ["medium", "fast"]
     mp.picker(page)
     page.wait_for("Boolean(document.querySelector('[data-source=devin][title=swe-2-1-medium]'))")
     choose_group(page, "devin", "swe-2-1-medium")
     assert page.eval("[effortNow(), speedNow()]") == ["medium", "standard"]
-    mp.picker(page)
-    page.eval("document.querySelector('.efforts button:last-child').click()")
+    assert option_labels(page, "effort") == ["Medium", "High"]
+    choose_option(page, "effort", "High")
     assert page.eval("effortNow()") == "high"
-    mp.picker(page)
-    assert page.eval("document.querySelector('.speeds').hidden")
-    page.eval("document.querySelector('.efforts button:first-child').click()")
-    mp.picker(page)
-    assert page.eval("[...document.querySelectorAll('.speeds button')].map(b => b.textContent)") == ["Standard", "Fast"]
-    page.eval("document.querySelector('.speeds button:last-child').click()")
-    mp.picker(page)
-    assert page.eval("[...document.querySelectorAll('.efforts button')].map(b => b.textContent)") == ["Medium", "Max"]
-    page.eval("document.querySelector('.efforts button:last-child').click(); ensureSession()")
+    assert page.eval("document.getElementById('speed').hidden")
+    assert option_labels(page, "effort") == ["Medium", "High"]
+    choose_option(page, "effort", "Medium")
+    assert option_labels(page, "speed") == ["Standard", "Fast"]
+    choose_option(page, "speed", "Fast")
+    assert option_labels(page, "effort") == ["Medium", "Max"]
+    choose_option(page, "effort", "Max")
+    assert page.eval("!document.getElementById('speed').hidden && document.getElementById('speed').disabled")
+    assert page.eval("document.getElementById('speed-value').textContent") == "Fast"
+    page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
     assert cfg["provider"] == "devin" and cfg["model"] == "swe-2-1-medium"
     assert cfg["devin_effort"] == "max" and cfg["speed"] == "fast"
@@ -336,7 +355,7 @@ def test_a_slow_connection_shows_its_own_loading_row_without_holding_back_the_ot
                        {"name": "C", "rows": [*GEMINI, "shared"], "notes": []},
                        {"name": "B", "rows": [], "notes": ["Loading models…"]}]
         # closed and reopened while B is still slow: the first panel's late answer never reaches the second panel
-        page.eval("closeMenus(); pickModelAndEffort()")
+        page.eval("closeMenus(); pickModel()")
         page.wait_for("document.querySelectorAll('.model-groups button').length === 3")
         assert groups(page)[2]["notes"] == ["Loading models…"]
         gate.set()
@@ -359,12 +378,12 @@ def test_a_late_group_answer_is_not_drawn_into_a_reopened_panel(client, chrome_p
     page.eval("closeMenus(); window.realFetch = window.fetch; window.groupRequests = []; "
               "fetch = (url, opts) => String(url).includes('/models?source=') "
               "? new Promise((resolve, reject) => groupRequests.push({url, resolve, reject})) : realFetch(url, opts)")
-    page.eval("pickModelAndEffort()")
+    page.eval("pickModel()")
     page.wait_for("groupRequests.length === 2")
     assert groups(page) == [{"name": CURRENT_NAME, "rows": [], "notes": [SETUP]},
                             {"name": "B", "rows": [], "notes": ["Loading models…"]},
                             {"name": "C", "rows": [], "notes": ["Loading models…"]}]
-    page.eval("closeMenus(); pickModelAndEffort()")
+    page.eval("closeMenus(); pickModel()")
     page.wait_for("groupRequests.length === 4")
     page.eval("groupRequests[2].resolve(new Response(JSON.stringify({models: ['b-one', 'b-two'], "
               "current: 'b-one'}), {status: 200})); "
@@ -566,7 +585,7 @@ def test_the_grouped_panel_in_chinese_shows_no_untranslated_chrome(client, chrom
     choose_group(page, b, DEEPSEEK[1])
     page.wait_for("[...document.querySelectorAll('.toast')].some((t) => "
                   f"t.textContent.includes('模型：B:{DEEPSEEK[1]}，用于这个新会话'))")
-    page.eval("pickModelAndEffort()")
+    page.eval("pickModel()")
     page.wait_for("!view.modelsLoading"
                   " && document.querySelectorAll('.pop.models .model-group').length === 4")
     page.wait_for("document.querySelectorAll('.model-groups button').length === 8")
@@ -637,7 +656,7 @@ def test_a_slow_default_connection_does_not_hold_back_the_groups(client, chrome_
     try:
         start(page, client, wb.create(client))
         new_page(page)
-        page.eval("closeMenus(); pickModelAndEffort()")
+        page.eval("closeMenus(); pickModel()")
         # the default connection's list is still loading; the other connections' groups are already there
         page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
         assert page.eval("document.querySelector('.model-list p')?.textContent") == "Loading models…"
@@ -878,7 +897,7 @@ def test_typing_an_exact_id_of_a_group_wins_over_a_prefix_match_of_the_default_l
                                                        C_BASE: [*GEMINI, "shared"]}[cfg["api_base"]])
     start(page, client, wb.create(client))
     new_page(page)
-    page.eval("closeMenus(); pickModelAndEffort()")
+    page.eval("closeMenus(); pickModel()")
     page.wait_for("!view.modelsLoading")
     page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
     page.call("Input.insertText", {"text": "d-two"})
@@ -898,19 +917,22 @@ def test_typing_an_exact_id_of_a_group_wins_over_a_prefix_match_of_the_default_l
 
 def test_typing_an_id_the_default_list_also_lists_stays_on_the_default_connection(
         client, chrome_page, monkeypatch):
-    # "shared" is listed by the default connection and by every group: typing it in full must highlight the
-    # default list's own row (main's behaviour), so Enter picks the model there and activates nothing
+    # An exact default model wins over namesakes on other connections and a recent prefix match in the default list.
     page = chrome_page
     a, b, c = services(client, monkeypatch)
+    lists = ui.models_now
+    monkeypatch.setattr(ui, "models_now", lambda cfg: [*lists(cfg), "shared-preview"]
+                        if cfg["api_base"] == A_BASE else lists(cfg))
     start(page, client, wb.create(client))
     new_page(page)
-    open_picker(page, 3)
+    page.eval(f"keepModelList('recent', {json.dumps(a)}, ['shared-preview'])")
+    assert mp.picker(page) == ["shared-preview", CLAUDE, "shared"]
     page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
     page.eval("window.realApi = api; window.connectionCalls = []; "
               "api = (u, b) => (u === '/api/workbench/connection' && connectionCalls.push(b), realApi(u, b))")
     page.eval("document.querySelector('.pop.models input').focus()")
-    page.call("Input.insertText", {"text": "shared"})
-    rows = ".pop.models :is(.model-list, .model-groups) button.on"   # the effort row marks its choice "on" too
+    page.call("Input.insertText", {"text": "A:shared"})
+    rows = ".pop.models button.on"
     page.wait_for(f"document.querySelectorAll('{rows}').length === 1")
     on = page.eval(f"(() => {{ const b = document.querySelector('{rows}');"
                    " return {title: b.title, connection: b.dataset.connection || null}; })()")

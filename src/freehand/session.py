@@ -281,6 +281,8 @@ def devin_models(cfg: dict[str, Any]) -> list[str]:
 
 
 def devin_catalog_key(provider: str, api_base: str | None) -> str:
+    if provider == providers.DEVIN_ACP:
+        return provider
     own = providers.get(provider).api_base
     address = str(api_base or own).rstrip("/")
     return f"{provider}:{address}" if address != own else provider
@@ -847,6 +849,8 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
                               "api_key_env": None, "retry_budget_s": RETRY_BUDGET_S}
     if prov.api_base:
         config["api_base"] = prov.api_base
+    elif name == providers.DEVIN_ACP:
+        config["api_base"] = None
     same = bool(route) or (settings.get("provider") or _home_provider()) == name
     config.update({k: v for k, v in settings.items() if k in USER_SETTINGS and (same or k not in PROVIDER_SETTINGS)})
     config.update(route or {})

@@ -565,7 +565,7 @@ def test_enter_right_after_opening_cannot_switch_from_a_namesake_group_row(clien
     assert page.eval("connectionCalls") == []          # no activation request: the connection did not switch
     assert wb.get(client, "connections")[1]["active"] == a
     toasts = page.eval("[...document.querySelectorAll('.toast')].map((t) => t.textContent)")
-    assert f"Model: {CLAUDE}, for this new session" in toasts
+    assert f"Model: anthropic:{CLAUDE}, for this new session" in toasts
     page.eval("api = realApi")
     clean(page)
 

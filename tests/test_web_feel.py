@@ -116,7 +116,8 @@ def test_the_model_in_use_is_listed_where_the_service_lists_none(page):
     assert "does not list its models" in page.eval("document.querySelector('.model-list .empty').textContent")
     assert page.eval("document.querySelectorAll('.model-list .star').length") == 1
     # nothing to list at all: nothing to star either
-    page.eval("closeMenus(); view.next = {model: ''}; view.overview.model = ''; pickModel()")
+    page.eval("closeMenus(); view.next = {model: ''}; "
+              "view.overview.model = view.overview.model_family = ''; pickModel()")
     assert page.eval("document.querySelectorAll('.model-list button').length") == 0
     assert page.eval("document.querySelectorAll('.model-list .star').length") == 0
     page.eval("closeMenus()")

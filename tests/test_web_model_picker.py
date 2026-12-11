@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from importlib import import_module
 
 import pytest
 
@@ -346,6 +347,7 @@ def test_safe_discovery_errors_keep_manual_model_entry(
             raise TimeoutError(discovery.PRIVATE)
         monkeypatch.setattr(ui, "models_now", timeout)
     else:
+        import_module("anthropic")          # Cold SDK imports are outside the browser's HTTP response budget.
         model_service.status = failure
     start(page, client, wb.create(client))
     if not existing:

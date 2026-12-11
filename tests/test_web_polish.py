@@ -223,7 +223,7 @@ def test_the_project_menu_offers_every_project_and_ticks_the_one_in_use(page):
 
 def test_the_model_picker_shows_only_provider_and_model_identifier(page):
     page.wait_for("!view.modelsLoading")
-    page.eval("view.overview.ready = true; view.overview.model = 'acme-gpt-6.1-sol'; "
+    page.eval("view.overview.ready = true; view.overview.model = view.overview.model_family = 'acme-gpt-6.1-sol'; "
               "view.models = ['acme-gpt-6.1-sol', 'relay-gpt-6.1-sol', 'claude-opus-5-5']; "
               "prefetchModels = async () => {}; pickModel()")
     page.wait_for("Boolean(document.querySelector('.pop.models .model-list button'))")

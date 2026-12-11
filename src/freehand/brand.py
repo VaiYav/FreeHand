@@ -1,4 +1,4 @@
-"""The logo in a terminal: the script f drawn as one thin stroke, the name beside it and the slogan under the name.
+"""The logo in a terminal: the script f drawn as one thin stroke, with the session details beside it.
 
 The mark is the centre line of the logo's ribbon (logo/script-f-sunset) plotted into braille cells, so it stays a
 light, hand-drawn line at any font size. The spectrum runs along the stroke as it does in the logo: from the left tip
@@ -26,7 +26,6 @@ ALONG = ["   eca",
          " ro"]
 WIDTH = max(len(row) for row in MARK)
 NAME = "Freehand"
-SLOGAN = "Give the model a freehand!"
 _SCALE = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -43,18 +42,13 @@ def mark(p: dict[str, str]) -> list[Text]:
     return rows
 
 
-def slogan(p: dict[str, str]) -> Text:
-    """The slogan, slanted as the logo sets it and in grey: the mark beside it is the one place the spectrum is."""
-    return Text(SLOGAN, style=Style(color=p["dim"], italic=True))
-
-
 def banner(p: dict[str, str], version: str, lines: list[Text], drawn: bool = True) -> list[Text]:
-    """The welcome, a Text per row: the mark with the name, the slogan and *lines* (what this session is) beside it.
+    """The welcome, a Text per row: the mark with the name and *lines* beside it.
     Without *drawn* (a terminal that cannot show braille) the same text stands alone."""
     head = Text()
     head.append(NAME, style="bold")
     head.append(f"  v{version}", style="dim")
-    beside = [Text(), head, slogan(p), Text(), *lines]
+    beside = [Text(), head, *lines]
     if not drawn:
         return [Text("  ") + row for row in beside[1:]]
     drawing = mark(p) + [Text(" " * WIDTH)] * max(0, len(beside) - len(MARK))

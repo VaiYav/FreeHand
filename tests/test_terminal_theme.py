@@ -148,12 +148,12 @@ def test_notifications_preserve_a_draft_and_work_while_a_picker_is_open(tmp_path
         wait_until(lambda: drv.app.renderer.theme == "light")
         assert drv.app.prompt.buffer.document == before
         drv.send("\x15\x05\x15/theme\r")
-        wait_until(lambda: drv.app.asking == "Theme")
+        wait_until(lambda: drv.app.asking == "Theme" and tui._questions and tui._questions[-1].is_running)
         question = tui._questions[-1]
         drv.send("\x1b[?997;1n")
-        wait_until(lambda: drv.app.renderer.theme == "dark")
-        assert drv.app.asking == "Theme"
-        assert question.style.get_attrs_for_style_str("class:dim").color.lower() == "9c9ca1"
+        wait_until(lambda: question.style.get_attrs_for_style_str("class:dim").color.lower() == "9c9ca1",
+                   what="the picker's dark palette")
+        assert drv.app.renderer.theme == "dark" and drv.app.asking == "Theme"
         drv.send("\x1b")
         wait_until(lambda: drv.app.asking is None and drv.app.prompt.app.is_running)
         drv.send("/theme light\r")

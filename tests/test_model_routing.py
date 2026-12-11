@@ -106,6 +106,43 @@ def test_native_provider_is_available_alongside_flat_custom_endpoint(client, mon
     assert cfg["api_key_env"] is None
 
 
+def test_terminal_provider_inventory_uses_local_auth_and_canonical_ids(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    auth.Store().set_api_key("ANTHROPIC_API_KEY", "fixture-key")
+    auth.Store().set_api_key("TEAM_ROUTER_KEY", "fixture-key")
+    router = {"provider": providers.CHAT, "api_base": session.SERVICES["openrouter"]["api_base"],
+              "auth": "api_key", "api_key_env": "TEAM_ROUTER_KEY"}
+    session.write_settings({"provider": providers.RESPONSES, "auth": "chatgpt", "connections": {
+        "work": {"name": "Team router", "config": router},
+        "another": {"name": "Another router", "config": router},
+        "local": {"name": "Local server", "config": {"provider": providers.CHAT, "auth": "none",
+                                                    "api_base": "http://localhost:9000/v1"}},
+        "unsigned": {"name": "Unsigned Gemini", "config": {"provider": providers.CHAT, "auth": "api_key",
+                     "api_base": session.SERVICES["gemini"]["api_base"]}},
+    }})
+    cfg = session.new_config(tmp_path, interactive=True)
+    session.save_setting("gateway", {"api_base": "http://localhost:4000/v1"})
+
+    def no_discovery(*_args, **_kwargs):
+        raise AssertionError("Startup provider inventory must use local configuration only.")
+
+    monkeypatch.setattr(ui, "_fetch_models", no_discovery)
+    monkeypatch.setattr(session, "refresh_models", no_discovery)
+    assert ui.available_provider_ids(cfg) == ["anthropic", "gateway", "openai", "openai-chat", "openrouter"]
+
+
+def test_terminal_provider_inventory_requires_devin_cli_credential(tmp_path, monkeypatch):
+    cfg = session.new_config(tmp_path, interactive=True)
+    monkeypatch.setattr("freehand.runtime.devinacp.devin_binary", lambda: "devin")
+    assert ui.available_provider_ids(cfg) == []
+
+    auth.Store().set_api_key("DEVIN_API_KEY", "fixture-key")
+    assert ui.available_provider_ids(cfg) == ["devin"]
+
+    monkeypatch.setenv("DEVIN_API_KEY", "fixture-key")
+    assert ui.available_provider_ids(cfg) == ["devin", "devin-acp"]
+
+
 def test_pending_devin_effort_and_speed_apply_as_a_pair(client):
     model = "swe-2-1-medium"
     session.write_settings({"provider": providers.DEVIN_ACP, "model": model})

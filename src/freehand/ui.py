@@ -1597,24 +1597,31 @@ class Interactive:
             self.replay()
 
     def print_banner(self, c: Console) -> None:
-        """The logo's f with the name and the slogan beside it, then what this session is: the model and the
-        sign-in, and the folder. Where the row is too short the sign-in goes first, then the provider: the model is
-        what a glance is for. A long folder keeps its end, which is what tells it apart."""
-        cfg, plan = self.agent.cfg, plan_text(self.agent).split(" · Manage")[0].removeprefix("Using ")
-        provider = str(cfg.get("provider") or "openai-responses")
-        drawn = not c.options.ascii_only and c.width >= brand.WIDTH + 24      # the f needs braille, and some room
-        room = c.width - (brand.WIDTH + 5 if drawn else 2) - 1
-        parts = [str(cfg.get("model")), str(cfg.get("reasoning_effort"))]
-        extra = ([provider] if provider != "openai-responses" else []) + [plan]
-        while extra and tui.get_cwidth(" · ".join(parts + extra)) > room:
-            extra.pop()
-        about = Text(" · ".join(parts + extra), style="dim")
+        cfg = self.agent.cfg
+        model = active_model_label(cfg)
+        names = available_provider_ids(cfg)
         where = short_path(self.cwd)
-        if tui.get_cwidth(where) > room:
-            where = "…" + tui.cells(where, tui.get_cwidth(where) - room + 1, tui.get_cwidth(where))
-        lines = [about, Text(where, style="dim")]
-        c.print(Deferred(lambda: Group(*brand.banner(self.renderer.p, __version__, lines, drawn=drawn))),
-                overflow="ellipsis", no_wrap=True)
+        available = Text(" · ".join(names)) if names else Text.assemble(("None · ", "dim"), ("/login", "accent"))
+        commands = Text.assemble(("/model", "accent"), ("  ·  ", "dim"), ("/status", "accent"),
+                                 ("  ·  ", "dim"), ("/help", "accent"))
+
+        def layout() -> Group:
+            drawn = not c.options.ascii_only and c.width >= 50
+            room = c.width - (brand.WIDTH + 5 if drawn else 2)
+            label_width = 11 if room >= 40 else 10
+            value_width = max(1, room - label_width)
+            width = tui.get_cwidth(where)
+            folder = "…" + tui.cells(where, width - value_width + 1, width) if width > value_width else where
+            lines = []
+            for label, value in (("Model", Text(model, style="bold")), ("Providers", available),
+                                 ("Workspace", Text(folder))):
+                for i, row in enumerate(value.wrap(c, value_width, overflow="fold")):
+                    lines.append(Text((label if i == 0 else "").ljust(label_width), style="dim") + row)
+            if tui.get_cwidth(commands.plain) <= room:
+                lines.append(commands)
+            return Group(*brand.banner(self.renderer.p, __version__, lines, drawn=drawn))
+
+        c.print(Deferred(layout), overflow="ellipsis", no_wrap=True)
 
     def replay(self, resumed: bool = True, every: bool = False) -> None:
         """The conversation so far, drawn as it looked live: each turn closed by its receipt ("Worked for …", as
@@ -2388,9 +2395,12 @@ class Interactive:
         window = cfg.get("context_window")
         used = m["last_context_tokens"]
         cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
-        grid.add_row("Model", f"{cfg['model']} · {session.current_effort(cfg)} · {session.model_source(cfg)}")
+        grid.add_row("Model", Text(active_model_label(cfg)))
+        grid.add_row("Providers", Text(" · ".join(available_provider_ids(cfg)) or "None · /login"))
+        grid.add_row("Effort", session.current_effort(cfg) or "—")
         if session.model_speeds(cfg):
             grid.add_row("Speed", session.current_speed(cfg))
+        grid.add_row("Source", session.model_source(cfg))
         grid.add_row("Account", plan_text(self.agent))
         grid.add_row("Credentials", " · ".join(self.credentials()) or Text("none: /login", style="warn"))
         grid.add_row("Context", f"{used:,} tokens" + (f" of {window:,} ({100 * used / window:.0f}%)" if window else ""))
@@ -3216,6 +3226,11 @@ def model_provider_id(cfg: dict[str, Any]) -> str:
     return session.service_of(provider.name, cfg.get("api_base") or provider.api_base) or provider.name
 
 
+def active_model_label(cfg: dict[str, Any]) -> str:
+    model = session.catalog_model(cfg, cfg.get("model"))
+    return f"{model_provider_id(cfg)}:{model}" if model else "Choose with /model"
+
+
 def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
     """A model list for the browser (the connection's saved list when it has one), with the reasoning efforts each
     listed model takes at this service."""
@@ -3284,6 +3299,39 @@ def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:
         seen.append(identity)
         sources.append({"source": source, "provider_id": model_provider_id(target), "name": source})
     return sources
+
+
+def available_provider_ids(cfg: dict[str, Any]) -> list[str]:
+    """Service IDs with local credentials or a configured endpoint that can run without a key."""
+    from freehand.runtime import devinacp, devinconnect
+
+    profiles = session.load_settings().get("connections")
+    sources = {session.model_source(cfg), *providers.PROVIDERS, *session.SERVICES}
+    if isinstance(profiles, dict):
+        sources.update(f"connection/{cid}" for cid in profiles)
+    if session.gateway():
+        sources.add("gateway")
+    ready = set()
+    for source in sources:
+        try:
+            target = session.source_config(cfg, source)
+            provider_id = model_provider_id(target)
+            if provider_id == providers.DEVIN_ACP:
+                # The CLI must be signed in independently of keys saved by Freehand.
+                if devinacp.devin_binary() and devinconnect.load_api_key():
+                    ready.add(provider_id)
+                continue
+            mode = target.get("auth")
+            base = target.get("api_base")
+            if provider_id == providers.CHAT and not base:
+                continue
+            keyless = (base and mode not in ("chatgpt", "google")
+                       and provider_id in ("gateway", providers.CHAT, providers.RESPONSES))
+            if keyless or (mode != "none" and connections.credential(target)["ready"]):
+                ready.add(provider_id)
+        except (OSError, ValueError):
+            continue
+    return sorted(ready)
 
 
 def model_groups(cfg: dict[str, Any]) -> list[dict[str, Any]]:

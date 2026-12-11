@@ -104,21 +104,26 @@ def test_the_spectrum_is_for_the_mark_and_the_context_bar_is_one_calm_colour():
         assert {c.fg for c in half[:12]} == {p["accent"].lower()} and {c.fg for c in half[12:24]} == {p["rule"]}
 
 
-def test_the_welcome_is_the_logos_f_the_name_and_the_slogan(tmp_path, monkeypatch):
+def test_the_welcome_shows_the_model_providers_and_workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-in-the-environment")
-    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput())
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-anthropic-test")
+    monkeypatch.setenv("DEVIN_API_KEY", "sk-devin-test")
+    d = session.create(tmp_path, interactive=True, overrides={"provider": providers.DEVIN, "model": "swe-2-1-max-fast"})
+    app = ui.Interactive(d, tmp_path, pt_output=DummyOutput())
     buf = io.StringIO()
     app.print_banner(Console(file=buf, force_terminal=False, width=80))
     lines = buf.getvalue().splitlines()
     assert len(lines) == len(brand.MARK) and all(get_cwidth(line) <= 80 for line in lines)
     assert all(mark in line for mark, line in zip(brand.MARK, lines))            # the f, a row each
-    assert "Freehand  v" in lines[1] and lines[2].endswith("Give the model a freehand!")
-    assert "gpt-6.1-sol" in lines[4] and "sandbox" not in lines[4] and lines[5].strip()
+    assert "Freehand  v" in lines[1]
+    assert "Model      devin:swe-2-1" in lines[2] and "max-fast" not in lines[2]
+    assert "Providers  anthropic · devin · openai" in lines[3]
+    assert "Workspace  " in lines[4] and lines[4].endswith(tmp_path.name)
+    assert lines[5].endswith("/model  ·  /status  ·  /help")
+    assert all(word not in buf.getvalue() for word in ("credential", "sk-in-the-environment", "sk-devin-test"))
     assert all(len(a) == len(b) and all((x == " ") == (y == " ") for x, y in zip(a, b))
                for a, b in zip(brand.MARK, brand.ALONG))                         # a place on the stroke for each cell
 
-    quiet = brand.slogan(DARK)                                                   # grey and slanted: no rainbow text
-    assert not quiet.spans and quiet.style.italic and quiet.style.color.triplet.hex == DARK["dim"].lower()
     mark = brand.mark(LIGHT)
     assert mark[3].spans[0].style.color.triplet.hex == meter.ramp(meter.spectrum(LIGHT), 1 / 35)   # the left tip
     assert mark[3].spans[-1].style.color.triplet.hex == LIGHT["s8"].lower()                         # the right one
@@ -127,8 +132,28 @@ def test_the_welcome_is_the_logos_f_the_name_and_the_slogan(tmp_path, monkeypatc
     app.print_banner(Console(file=narrow, force_terminal=False, width=30))
     words = "\n".join(t.plain for t in brand.banner(DARK, "1.0", [Text("about")], drawn=False))
     for text in (narrow.getvalue(), words):                                      # no room, or no braille: the words
-        assert "Freehand" in text and "Give the model a freehand!" in text
+        assert "Freehand" in text
         assert not any(ch in text for row in brand.MARK for ch in row if ch != " ")
+    assert "devin:swe-2-1" in narrow.getvalue() and "openai" in narrow.getvalue()
+    assert all(get_cwidth(line) <= 30 for line in narrow.getvalue().splitlines())
+
+
+def test_the_welcome_links_to_login_when_no_provider_is_available(tmp_path):
+    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput())
+    buf = io.StringIO()
+    app.print_banner(Console(file=buf, force_terminal=False, width=80))
+    assert "Model      openai:gpt-6.1-sol" in buf.getvalue()
+    assert "Providers  None · /login" in buf.getvalue()
+
+
+def test_the_welcome_links_to_model_picker_for_a_connection_without_a_default(tmp_path):
+    d = session.create(tmp_path, interactive=True, overrides={"provider": providers.CHAT,
+                                                             "api_base": "http://localhost:9000/v1"})
+    app = ui.Interactive(d, tmp_path, pt_output=DummyOutput())
+    buf = io.StringIO()
+    app.print_banner(Console(file=buf, force_terminal=False, width=80))
+    assert "Model      Choose with /model" in buf.getvalue()
+    assert "Providers  openai-chat" in buf.getvalue()
 
 
 # ---- what a turn leaves on screen -------------------------------------------------------------------------------- #
@@ -604,6 +629,8 @@ def test_status_names_the_credentials_and_counts_mcp_servers_and_skills(tmp_path
     app = ui.Interactive(d, tmp_path, pt_output=DummyOutput(), console=Console(file=io.StringIO(), width=120))
     app.status()
     out = app.c.file.getvalue()
+    assert "Model          openai:gpt-6.1-sol" in out
+    assert "Providers      anthropic · openai" in out
     assert "Credentials    ANTHROPIC_API_KEY saved · OPENAI_API_KEY in the environment" in out
     assert "Sandbox" not in out
     assert "Extras         2 MCP servers (/mcp) · 1 skill (/skills)" in out

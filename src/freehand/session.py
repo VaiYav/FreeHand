@@ -263,7 +263,8 @@ def model_efforts(config: dict[str, Any], model: str | None = None) -> list[str]
         catalog = devin_models(config)
         offered = providers.DevinChat.efforts(name, catalog)
         variants = providers.DevinChat.variants(name, catalog)
-        return [e for e in offered if (e, current_speed({**config, "model": name})) in variants] if variants else offered
+        speed = current_speed({**config, "model": name})
+        return [e for e in offered if (e, speed) in variants] if variants else offered
     cached = modelmetadata.clean_efforts(models_cache().get("efforts"))
     found = modelmetadata.efforts([cached, modelmetadata.bundled_efforts()], config.get("api_base"), name)
     return list(modelmetadata.DEFAULT_EFFORTS) if found is None else found
@@ -322,7 +323,14 @@ def model_speeds(cfg: dict[str, Any], model: str | None = None) -> list[str]:
 
 def speed_changes(cfg: dict[str, Any], speed: str) -> dict[str, Any]:
     prepare_model_options(cfg)
-    offered = model_speeds(cfg)
+    if cfg.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
+        catalog = devin_models(cfg)
+        name = str(cfg.get("model") or "")
+        variants = providers.DevinChat.variants(name, catalog)
+        effort = cfg.get("devin_effort") or providers.DevinChat.variant(name)[1]
+        offered = [mode for level, mode in variants if level == effort] or model_speeds(cfg)
+    else:
+        offered = model_speeds(cfg)
     if speed not in offered:
         raise ValueError(f"{cfg.get('model')} supports {', '.join(offered)}." if offered
                          else f"The speed of {cfg.get('model')} cannot be set.")
@@ -338,6 +346,38 @@ def effort_changes(cfg: dict[str, Any], effort: str) -> dict[str, Any]:
     if cfg.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
         changes.update(devin_effort=effort, devin_models=devin_models(cfg))
     return changes
+
+
+def option_changes(cfg: dict[str, Any], *, effort: str | None = None, speed: str | None = None) -> dict[str, Any]:
+    if effort is None and speed is None:
+        return {}
+    if effort is not None:
+        prepare_model_options(cfg)
+        target = {**cfg, "speed": speed} if speed is not None else cfg
+        offered = model_efforts(target)
+        if effort not in offered:
+            model = cfg.get("model")
+            raise ValueError(f"{model} takes the reasoning effort {', '.join(offered)}." if offered
+                             else f"The reasoning effort of {model} cannot be set.")
+    changes = effort_changes(cfg, effort) if effort is not None else {}
+    if speed is not None:
+        changes.update(speed_changes({**cfg, **changes}, speed))
+    return changes
+
+
+def model_variants(cfg: dict[str, Any], model: str | None = None) -> dict[str, Any] | None:
+    cfg, name = model_route(cfg, model)
+    if cfg.get("provider") not in (providers.DEVIN, providers.DEVIN_ACP):
+        return None
+    options: dict[str, list[str]] = {}
+    for level, speed in providers.DevinChat.variants(name, devin_models(cfg)):
+        options.setdefault(level, []).append(speed)
+    if not options:
+        return None
+    selected = {**cfg, "model": name}
+    _, inherent_effort, _ = providers.DevinChat.variant(name)
+    level = selected.get("devin_effort") or inherent_effort or None
+    return {"options": options, "effort": level, "speed": current_speed(selected)}
 
 
 def current_speed(cfg: dict[str, Any]) -> str:
@@ -398,7 +438,9 @@ def model_source(cfg: dict[str, Any]) -> str:
     base = str(cfg.get("api_base") or own).rstrip("/")
     if name == providers.RESPONSES and base == own and cfg.get("auth") == "api_key":
         return "openai"
-    return (service_of(name, base) if base and base != own else None) or name
+    if base and base != own:
+        return service_of(name, base) or "connection/current"
+    return name
 
 
 def split_model(value: str) -> tuple[str | None, str]:
@@ -468,6 +510,8 @@ def model_config(cfg: dict[str, Any], value: str) -> dict[str, Any]:
             selected["service_tier"] = (target.get("model_defaults") or {}).get("service_tier")
         selected.update(speed=None, devin_effort=None)
     selected.update(model_changes(selected, model))
+    if not different and model == cfg.get("model") and cfg.get("speed"):
+        selected["service_tier"] = cfg.get("service_tier")
     if selected.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
         selected["devin_models"] = devin_models(selected)
     elif "devin_models" in selected:
@@ -823,7 +867,8 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
         source_changed = source != model_source(config)
         config = model_config(config, specified)
         if overrides.get("provider") and overrides["provider"] != config["provider"]:
-            raise ValueError(f"{specified} selects {config['provider']}, but --provider selects {overrides['provider']}.")
+            raise ValueError(f"{specified} selects {config['provider']}, "
+                             f"but --provider selects {overrides['provider']}.")
         if (overrides.get("api_base")
                 and overrides["api_base"].rstrip("/") != str(config.get("api_base") or "").rstrip("/")):
             config.update(api_key_env=None, auth="auto")
@@ -836,13 +881,10 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     config["api_key_env"] = providers.key_env(config, providers.get(config.get("provider")))
     if source_changed and (problem := credentials_problem(config)):
         raise ValueError(problem)
-    if overrides.get("reasoning_effort") or speed:
-        prepare_model_options(config)
-    config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
-    if overrides.get("reasoning_effort"):
-        config.update(effort_changes(config, config["reasoning_effort"]))
-    if speed is not None:
-        config.update(speed_changes(config, speed))
+    effort = overrides.get("reasoning_effort")
+    config.update(option_changes(config, effort=effort, speed=speed))
+    if effort is None:
+        config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
     return config
 
 

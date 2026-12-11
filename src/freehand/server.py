@@ -460,6 +460,7 @@ class Hub:
                 "model": fresh.get("model"), "reasoning_effort": session.current_effort(fresh),
                 "source": session.model_source(fresh), "model_sources": ui.model_sources(fresh),
                 "speed": session.current_speed(fresh), "speeds": session.model_speeds(fresh),
+                "variants": session.model_variants(fresh),
                 "models_scope": ui.models_scope(fresh), "service": ui.service_text(fresh),
                 "connection": fresh.get("connection_id") or "current",
                 "projects": projects, "projects_total": total, "pinned": pinned,

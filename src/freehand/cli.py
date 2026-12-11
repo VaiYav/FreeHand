@@ -426,6 +426,8 @@ def _provider_models(name: str, settings: dict, gw: dict | None) -> list[dict]:
         raise connections.DiscoveryGuidance('This provider has no address of its own: set "api_base" in config.json.')
     mode = settings.get("auth") if mine else "auto"
     cfg = {"provider": name, "api_base": base, "api_key_env": env, "auth": mode}
+    if name == providers.DEVIN and mode not in (None, "auto", "api_key"):
+        raise connections.DiscoveryGuidance("Devin model discovery requires an API key or Devin CLI sign-in.")
     if base.rstrip("/") == prov.api_base.rstrip("/") and runtime.plan_signs(cfg) and auth.Store().has_login():
         # Not shortened: the server rotates the refresh token before it answers, so a refresh cut off at 5 s
         # leaves a retired token behind and the next refresh signs the person out.

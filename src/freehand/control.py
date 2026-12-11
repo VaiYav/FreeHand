@@ -308,6 +308,7 @@ class Controller:
                 "model": cfg.get("model"), "reasoning_effort": session.current_effort(cfg),
                 "efforts": session.model_efforts(selected), "source": session.model_source(cfg),
                 "speed": session.current_speed(cfg), "speeds": session.model_speeds(selected),
+                "variants": session.model_variants(selected),
                 "compaction": cfg.get("compaction"), "progress_updates": cfg.get("progress_updates") is True,
                 "next_question": cfg.get("next_question") is True, "suggestion_turn": self.suggestion_turn,
                 "provider": cfg.get("provider") or "openai-responses", "models_scope": ui.models_scope(cfg),
@@ -329,10 +330,13 @@ class Controller:
             target = session.model_config(cfg, pending["model"]) if pending.get("model") else cfg
         except ValueError:                         # a saved connection removed before the running turn ended
             return cfg
-        if pending.get("reasoning_effort"):
-            target = {**target, **session.effort_changes(target, pending["reasoning_effort"])}
         if pending.get("speed"):
             target = {**target, "speed": pending["speed"]}
+        if pending.get("reasoning_effort"):
+            offered = session.model_efforts(target)
+            if offered:
+                effort = session.fit_effort(pending["reasoning_effort"], offered)
+                target = {**target, **session.effort_changes(target, effort)}
         return target
 
     def invalidate_suggestion(self, *, persist: bool = True) -> None:
@@ -671,17 +675,26 @@ class Controller:
     def apply_pending(self) -> str | None:
         """The model or effort chosen while the turn ran, set now that it is over (what could not be, said)."""
         pending, self.pending = self.pending, {}
-        order = {"model": 0, "reasoning_effort": 1, "speed": 2}
-        for key, value in sorted(pending.items(), key=lambda kv: order.get(kv[0], 3)):
-            if key == "reasoning_effort":
-                offered = session.model_efforts(self.agent.cfg)
-                if not offered:
+        try:
+            if model := pending.get("model"):
+                self.configure("model", model)
+            effort = pending.get("reasoning_effort")
+            speed = pending.get("speed")
+            if effort or speed:
+                cfg = self.agent.cfg
+                selected = self.pending_model(cfg, pending)
+                offered = session.model_efforts(selected)
+                effort = session.fit_effort(effort, offered) if effort and offered else None
+                with self.agent._session_lock():
+                    ui.persist_session_config(self.agent, session.option_changes(cfg, effort=effort, speed=speed))
+                if effort:
+                    session.save_session_setting(cfg, "reasoning_effort", effort)
+            for key, value in pending.items():
+                if key in ("model", "reasoning_effort", "speed"):
                     continue
-                value = session.fit_effort(value, offered)
-            try:
                 self.configure(key, value)
-            except ControlError as exc:
-                return str(exc)
+        except (ControlError, ValueError, SessionBusy) as exc:
+            return str(exc)
         return None
 
     def turn(self, text: str, images: list[tuple[str, bytes]]) -> bool:

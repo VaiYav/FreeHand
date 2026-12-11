@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from freehand import session
 from freehand.runtime import auth, devinconnect, providers
 
@@ -22,7 +24,7 @@ def test_devin_selector_maps_model_family_and_effort():
 
 
 def test_devin_payload_preserves_signed_thinking_and_chat_shape():
-    img = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
+    img = {"type": "input_image", "image_url": "data:image/png;base64,QQ=="}
     items = [
         {"role": "user", "content": [{"type": "input_text", "text": "look"}, img]},
         {"role": "assistant", "content": "Checking.", "reasoning_content": "all reasoning",
@@ -129,6 +131,15 @@ def test_models_command_uses_the_devin_cli_credential(monkeypatch, capsys):
     assert "swe-2-1-medium" in capsys.readouterr().out
 
 
+def test_models_command_respects_devin_auth_none(monkeypatch, capsys):
+    from freehand import cli
+    session.write_settings({"provider": providers.DEVIN, "auth": "none"})
+    monkeypatch.setattr(devinconnect, "load_api_key", lambda: pytest.fail("must not read the CLI credential"))
+    monkeypatch.setattr(devinconnect, "fetch_model_uids", lambda *a, **k: pytest.fail("must not contact the service"))
+    assert cli.main(["models", "--provider", "devin"]) == 1
+    assert "Devin model discovery requires" in capsys.readouterr().err
+
+
 def test_login_devin_reuses_the_cli_credential_without_copying_it(tmp_path, monkeypatch, capsys):
     from freehand import cli
     monkeypatch.setattr(providers._devinconnect, "load_api_key", lambda: "cli-token")
@@ -205,9 +216,11 @@ def test_cli_resume_with_qualified_model_switches_and_persists_the_route(tmp_pat
     second = FakeAnthropic([[text("second reply")], [text("third reply")]])
     try:
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-only")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "default-fixture")
+        monkeypatch.setenv("CLAUDE_FIXTURE_KEY", "connection-fixture")
         session.write_settings({"api_base": first.url, "model": "shared", "connections": {"claude": {
-            "name": "Second provider", "config": {"provider": providers.ANTHROPIC, "api_base": second.url},
+            "name": "Second provider", "config": {"provider": providers.ANTHROPIC, "api_base": second.url,
+                                                  "api_key_env": "CLAUDE_FIXTURE_KEY"},
         }}})
         before = session.settings_path().read_bytes()
         assert cli.main(["-p", "first message"]) == 0
@@ -217,6 +230,7 @@ def test_cli_resume_with_qualified_model_switches_and_persists_the_route(tmp_pat
         assert cli.main(["--resume", directory.name, "-p", "third message"]) == 0
         assert len(first.requests) == 1 and len(second.requests) == 2
         assert all(req["model"] == "shared" for req in second.requests)
+        assert all(headers["x-api-key"] == "connection-fixture" for headers in second.headers)
         assert "first reply" in json.dumps(second.requests[0]["messages"])
         cfg = json.loads((directory / "config.json").read_text())
         assert cfg["provider"] == providers.ANTHROPIC and cfg["connection_id"] == "claude"
@@ -224,6 +238,32 @@ def test_cli_resume_with_qualified_model_switches_and_persists_the_route(tmp_pat
     finally:
         first.close()
         second.close()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_cli_devin_combines_effort_and_speed_from_a_cold_catalog(tmp_path, monkeypatch, resume):
+    from freehand import cli
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DEVIN_API_KEY", "fixture-only")
+    discovery, selectors = [], []
+
+    def catalog(key, **kwargs):
+        discovery.append(key)
+        return ["fixture-medium", "fixture-high-fast", "fixture-high-lightning"]
+
+    def reply(key, payload, *args, **kwargs):
+        selectors.append(payload["selector"])
+        yield {"kind": "text", "text": "fixture reply"}
+
+    monkeypatch.setattr(devinconnect, "fetch_model_uids", catalog)
+    monkeypatch.setattr(devinconnect, "stream_chat", reply)
+    model = ["--model", "devin:fixture-medium"]
+    if resume:
+        assert cli.main([*model, "-p", "first message"]) == 0
+        assert selectors == ["fixture-medium"] and not discovery
+        model = ["--continue"]
+    assert cli.main([*model, "--effort", "high", "--speed", "fast", "-p", "hello"]) == 0
+    assert selectors[-1] == "fixture-high-fast" and discovery == ["fixture-only"]
 
 
 def test_terminal_background_catalog_refresh_does_not_use_chatgpt_signin_on_other_routes(monkeypatch):

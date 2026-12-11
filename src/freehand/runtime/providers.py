@@ -1362,7 +1362,7 @@ class DevinChat(Chat):
         cfg = agent.cfg
         selector = self.selected_variant(cfg)
         messages: list[dict[str, Any]] = []
-        for item in self.normalize_images(agent.items):
+        for item in self.normalize_parts(agent.items):
             role = item.get("role")
             text, images = self._flatten_content(item.get("content"))
             if role == "user":
@@ -2062,7 +2062,7 @@ class DevinACP(Chat):
             args = data.get("arguments")
             if not isinstance(args, dict):
                 continue
-            calls.append({"id": f"call_acp_{len(calls)}", "type": "function",
+            calls.append({"id": f"call_acp_{uuid.uuid4().hex}", "type": "function",
                           "function": {"name": str(data["name"]),
                                        "arguments": json.dumps(args, ensure_ascii=False)}})
             close = end
@@ -2096,6 +2096,9 @@ class DevinACP(Chat):
             raise HTTPStatusError(400, json.dumps({"error": {"message": "devin CLI is not installed or not on PATH"}}))
         cfg = agent.cfg
         model = DevinChat.selected_variant(cfg)
+        if model == "auto":
+            model = "adaptive"
+        family, _, _ = DevinChat.variant(model)
         try:
             client = self.client_for(model)
         except _devinacp.ACPError as exc:
@@ -2106,9 +2109,8 @@ class DevinACP(Chat):
         agent._last_transport = "devin-acp"
         agent._resp = client
         try:
-            catalog = cfg.get("devin_models") or ()
-            family = tuple(DevinChat.variants(model, catalog).values()) if model in catalog else ()
-            session_id = client.new_session(effort=cfg.get("devin_effort"), speed=cfg.get("speed"), models=family)
+            session_id = client.new_session(effort=cfg.get("devin_effort"), speed=cfg.get("speed"),
+                                            accept_model=lambda current: DevinChat.variant(current)[0] == family)
         except _devinacp.ACPError as exc:
             agent._resp = None
             raise HTTPStatusError(400, str(exc)) from None

@@ -5,8 +5,8 @@ from fake_providers import FakeAnthropic, FakeChat, text
 from fakes import FakeResponses, say
 import test_workbench as wb
 from test_connections import add
-from freehand import session
-from freehand.runtime import providers
+from freehand import session, ui
+from freehand.runtime import auth, providers
 
 client = wb.client
 
@@ -94,3 +94,28 @@ def test_pending_model_options_follow_the_selected_provider(client, monkeypatch)
     cfg = controller.agent.cfg
     assert cfg["service_tier"] == "ultrafast" and cfg["api_key_env"] == "OPENAI_API_KEY"
     assert session.load_settings() == original
+
+
+def test_native_provider_is_available_alongside_flat_custom_endpoint(client, monkeypatch):
+    session.save_setting("api_base", "https://proxy.invalid/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    cfg = session.new_config(client.hub.cwd, interactive=True)
+    assert session.model_source(cfg) == "connection/current"
+    assert {s["source"] for s in ui.model_sources(cfg)} == {"connection/current", "openai-responses"}
+    assert session.source_config(cfg, providers.RESPONSES)["api_base"] == providers.Responses.api_base
+    assert cfg["api_key_env"] is None
+
+
+def test_pending_devin_effort_and_speed_apply_as_a_pair(client):
+    model = "swe-2-1-medium"
+    session.write_settings({"provider": providers.DEVIN_ACP, "model": model})
+    session._atomic_write_json(auth.home() / "models.json", {
+        "devin_catalogs": {providers.DEVIN_ACP: [model, f"{model}-fast", "swe-2-1-high-fast"]},
+    })
+    controller = client.hub.controller(wb.create(client, no_project=True))
+    controller.busy = True
+    controller.configure("speed", "fast")
+    controller.configure("reasoning_effort", "high")
+    controller.busy = False
+    assert controller.apply_pending() is None
+    assert providers.DevinChat.selected_variant(controller.agent.cfg) == "swe-2-1-high-fast"

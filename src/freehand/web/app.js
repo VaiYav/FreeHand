@@ -397,14 +397,15 @@ const effortName = (effort, offered) => (effort === "none" ? "Off"
   : ({ xhigh: "Extra high" })[effort] || cap(effort));
 // The levels in order, as the server has them (session.fit_effort): the nearest offered one, a higher one on a tie,
 // and thinking is never turned off in place of a level.
-const LEVELS = ["none", "low", "medium", "high", "xhigh", "max"];
+const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 function fitEffort(effort, offered) {
   if (!offered?.length || offered.includes(effort)) return effort;
-  const at = LEVELS.includes(effort) ? LEVELS.indexOf(effort) : LEVELS.indexOf("high");
+  const levels = offered.includes("minimal") ? LEVELS : LEVELS.filter((level) => level !== "minimal");
+  const at = levels.includes(effort) ? levels.indexOf(effort) : levels.indexOf("high");
   const on = offered.filter((e) => e !== "none"), choices = on.length ? on : offered;
-  const far = (e) => Math.abs(LEVELS.indexOf(e) - at);
+  const far = (e) => Math.abs(levels.indexOf(e) - at);
   return choices.reduce((best, e) => (far(e) < far(best) || (far(e) === far(best)
-    && LEVELS.indexOf(e) > LEVELS.indexOf(best)) ? e : best));
+    && levels.indexOf(e) > levels.indexOf(best)) ? e : best));
 }
 
 function applyTheme(theme = "dark") {
@@ -2808,6 +2809,7 @@ async function loadOverview(cwd, current = () => true) {
     delete view.next.models_scope;
     delete view.next.speed;
     delete view.next.modelSpeed;
+    delete view.next.variant;
     keep("next", view.next);
   }
   syncModels();
@@ -3648,10 +3650,8 @@ function watchServer(id, stream) {
   setTimeout(check, 1000);
 }
 
-async function createSession(chosen) {
+async function createSession(selection) {
   const extra = window.freehandNewSession?.() || {};      // a worktree of its own, chosen under the message
-  const selection = chosen?.source ? { model: `${chosen.source}:${chosen.model}`,
-    reasoning_effort: chosen.reasoning_effort, speed: chosen.speed } : {};
   const make = () => api("/api/sessions", { ...locationBody(), ...extra, ...selection });
   const made = (id) => {
     dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
@@ -3682,14 +3682,17 @@ async function ensureSession() {
   if (view.opening) await view.opening.catch(() => {});   // the project just chosen, not the one before it
   if (view.session) return true;
   const chosen = view.next;
-  const id = await createSession(chosen);
+  const source = chosen?.source || (chosen && draftVariant() && view.overview?.source);
+  const selection = source ? { model: `${source}:${modelNow()}`,
+    reasoning_effort: chosen.reasoning_effort, speed: chosen.speed } : {};
+  const id = await createSession(selection);
   if (!id) return false;
   if (!(await openSession(id, true))) return false;
   if (view.next === chosen) {                          // a newer draft choice belongs to the next conversation
     view.next = null;
     keep("next", null);
   }
-  for (const key of !chosen || chosen.source ? [] : ["model", "reasoning_effort", "speed"]) {
+  for (const key of !chosen || source ? [] : ["model", "reasoning_effort", "speed"]) {
     if (chosen[key] && chosen[key] !== view.state[key]
         && (key === "reasoning_effort" || chosen.models_scope === view.state.models_scope)) {
       setState((await api(at("config"), { key, value: chosen[key] })).state);
@@ -4373,7 +4376,7 @@ const qualified = (value) => {
 };
 const chooseNext = (key, value) => {
   view.next = { ...(view.next || {}), [key]: value };
-  if (key === "model" || key === "speed") view.next.models_scope = view.overview?.models_scope;
+  if (key === "model" || key === "speed" || draftVariant()) view.next.models_scope = view.overview?.models_scope;
   keep("next", view.next);
   drawModel();
 };
@@ -4393,6 +4396,7 @@ function syncModels() {
   view.models = null;
   view.modelEfforts = null;
   view.modelSpeeds = null;
+  view.modelVariants = null;
   view.modelsError = null;
   view.modelsLoading = null;
   if (document.querySelector(".pop.models")) closeMenus();
@@ -4415,6 +4419,7 @@ function prefetchModels() {
       view.models = got.models || [];
       view.modelEfforts = got.efforts || {};
       view.modelSpeeds = got.speeds || {};
+      view.modelVariants = got.variants || {};
       view.modelsError = null;
     })
     .catch((err) => { if (current() && !view.models) view.modelsError = err.message; })
@@ -4465,13 +4470,17 @@ const chooseModel = guard(async (choice, data = {}) => {
   const label = source ? `${sourceName(source)}:${picked}` : picked;
   if (!view.session) {
     const speed = view.next?.speed;
-    view.next = { ...(view.next || {}), source, efforts: data.efforts?.[picked], speeds: data.speeds?.[picked],
-      modelSpeed: source ? (data.current === picked ? data.speed : "standard")
-        : (view.overview?.model === picked ? view.overview.speed : "standard") };
+    const variant = source ? data.variants?.[picked]
+      : view.modelVariants?.[picked] || (view.overview?.model === picked ? view.overview.variants : null);
+    view.next = { ...(view.next || {}), model: picked, source, variant,
+      efforts: data.efforts?.[picked], speeds: data.speeds?.[picked],
+      modelSpeed: variant?.speed || (source ? (data.current === picked ? data.speed : "standard")
+        : (view.overview?.model === picked ? view.overview.speed : "standard")) };
+    if (variant) delete view.next.speed;              // the model ID already picks one effort/speed combination
     const offered = effortsFor(picked, source || view.overview?.source);
-    if (offered.length) view.next.reasoning_effort = fitEffort(before, offered);
+    if (offered.length) view.next.reasoning_effort = fitEffort(variant?.effort || before, offered);
     else delete view.next.reasoning_effort;
-    if (speed && !speedsFor(picked, source || view.overview?.source).includes(speed)) delete view.next.speed;
+    if (!variant && speed && !speedsFor(picked, source || view.overview?.source).includes(speed)) delete view.next.speed;
     chooseNext("model", picked);
     toast(`model: ${label}, for this new session${effortChange(before, picked)}`);
   } else if (picked !== modelNow() || (source || view.state.source) !== sourceNow() || view.state.pending?.model) {
@@ -4498,10 +4507,19 @@ const effortNow = () => (view.state ? view.state.pending?.reasoning_effort || vi
   : view.next?.reasoning_effort || view.overview?.reasoning_effort);
 const speedNow = () => (view.state ? view.state.pending?.speed || view.state.speed
   : view.next?.speed || view.next?.modelSpeed || (!view.next?.source && view.overview?.speed)) || "standard";
+const draftVariant = () => {
+  if (view.state) return null;
+  if (view.next?.model) return view.next.variant;
+  return view.overview?.variants || view.modelVariants?.[view.overview?.model];
+};
 // The efforts a model takes at this service. The server lists them for the open session's model, the default one
 // and every listed model; any other name (typed, or behind a gateway) is offered every level but "none".
 function effortsFor(model, source = sourceNow()) {
   if (view.state && model === modelNow() && source === sourceNow() && view.state.efforts) return view.state.efforts;
+  const variant = draftVariant();
+  if (variant && model === modelNow() && source === sourceNow()) {
+    return LEVELS.filter((effort) => variant.options[effort]?.includes(speedNow()));
+  }
   if (!view.state && source && source === view.next?.source && view.next.efforts) return view.next.efforts;
   if (source !== pickerBase()?.source) return [];
   if (view.modelEfforts?.[model]) return view.modelEfforts[model];
@@ -4510,6 +4528,11 @@ function effortsFor(model, source = sourceNow()) {
 }
 function speedsFor(model, source = sourceNow()) {
   if (view.state && model === modelNow() && source === sourceNow() && view.state.speeds) return view.state.speeds;
+  const variant = draftVariant();
+  if (variant && model === modelNow() && source === sourceNow()) {
+    const offered = variant.options[effortNow()] || variant.options[""] || [];
+    return ["standard", "fast", "ultrafast"].filter((speed) => offered.includes(speed));
+  }
   if (!view.state && source && source === view.next?.source && view.next.speeds) return view.next.speeds;
   if (source !== pickerBase()?.source) return [];
   return view.modelSpeeds?.[model] || (model === view.overview?.model && view.overview?.speeds) || [];

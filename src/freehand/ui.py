@@ -2417,6 +2417,7 @@ class Interactive:
         elif cmd == "/model":
             self.pick_model(arg)
         elif cmd == "/effort":
+            session.prepare_model_options(self.agent.cfg)
             offered = session.model_efforts(self.agent.cfg)
             model = self.agent.cfg.get("model")
             if not offered:
@@ -2440,6 +2441,7 @@ class Interactive:
             self.say(f"Reasoning effort: {effort_label(session.current_effort(self.agent.cfg), offered)}")
         elif cmd == "/speed":
             cfg = self.agent.cfg
+            session.prepare_model_options(cfg)
             offered = session.model_speeds(cfg)
             if not offered:
                 self.say(f"The speed of {cfg.get('model')} cannot be set.", "dim")
@@ -3181,17 +3183,7 @@ def persist_session_config(agent: Agent, changes: dict[str, Any]) -> None:
 
 
 def session_option_changes(cfg: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
-    changes = {}
-    if "reasoning_effort" in overrides:
-        offered = session.model_efforts(cfg)
-        effort, model = overrides["reasoning_effort"], cfg.get("model")
-        if effort not in offered:
-            raise ValueError(f"{model} takes the reasoning effort {', '.join(offered)}." if offered else
-                             f"The reasoning effort of {model} cannot be set.")
-        changes.update(session.effort_changes(cfg, effort))
-    if "speed" in overrides:
-        changes.update(session.speed_changes({**cfg, **changes}, overrides["speed"]))
-    return changes
+    return session.option_changes(cfg, effort=overrides.get("reasoning_effort"), speed=overrides.get("speed"))
 
 
 def apply_resume_options(agent: Agent, overrides: dict[str, Any]) -> None:
@@ -3220,7 +3212,8 @@ def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
             "source": session.model_source(cfg), "speed": session.current_speed(cfg),
             "reasoning_effort": session.current_effort(cfg),
             "efforts": {name: session.model_efforts(cfg, name) for name in names},
-            "speeds": {name: session.model_speeds(cfg, name) for name in names}}
+            "speeds": {name: session.model_speeds(cfg, name) for name in names},
+            "variants": {name: variants for name in names if (variants := session.model_variants(cfg, name))}}
 
 
 def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:

@@ -219,8 +219,8 @@ def test_model_recent_and_favorites_keep_effort_and_custom_names(page):
     page.eval("view.models=['alpha','beta','gamma']; prefetchModels=async()=>{}; chooseModel('beta')")
     page.eval("pickModelAndEffort()")
     assert page.eval("document.querySelector('.model-heading').textContent") == "Recent"
-    # the name as the chip says it, the service's own spelling in the row's tooltip
-    assert page.eval("document.querySelector('.model-list button .name').textContent") == "Beta"
+    # The visible name carries its provider. The tooltip keeps the service's model ID.
+    assert page.eval("document.querySelector('.model-list button .name').textContent") == "openai-responses: Beta"
     assert page.eval("document.querySelector('.model-list button').title") == "beta"
     page.eval("document.querySelector('.model-list .star').click()")          # the row's star, not the row
     assert page.eval("modelList('favorites')") == ["beta"] and page.eval("view.models") is not None

@@ -65,6 +65,18 @@ def test_parse_output_multiple_parallel_calls():
     assert [json.loads(c["function"]["arguments"])["command"] for c in calls] == ["a", "b"]
 
 
+def test_an_answered_tool_call_does_not_hide_a_pending_call_from_a_later_response():
+    text = '```tool_call\n{"name": "bash", "arguments": {"command": "echo fixture"}}\n```'
+    provider = providers.DevinACP()
+    _, first = provider.parse_output(text)
+    _, second = provider.parse_output(text)
+    items = [{"role": "assistant", "tool_calls": first},
+             {"role": "tool", "tool_call_id": first[0]["id"], "content": "fixture"},
+             {"role": "assistant", "tool_calls": second}]
+    assert first[0]["id"] != second[0]["id"]
+    assert provider.open_calls(items) == [second[0]["id"]]
+
+
 # ---- JSON-RPC client against a fake devin-acp server ----
 
 FAKE_SERVER = r'''
@@ -87,8 +99,9 @@ for line in sys.stdin:
         config = json.loads((Path(os.environ["XDG_CONFIG_HOME"]) / "devin" / "config.json").read_text())
         assert {"read", "write", "exec", "mcp__*"} <= set(config["permissions"]["deny"])
         sessions += 1
+        model = "adaptive" if sys.argv[-1] == "adaptive" else "swe-2-1-medium"
         reply(msg, {"sessionId": "fake-%d" % sessions,
-                    "configOptions": [{"id": "model", "currentValue": "swe-2-1-medium"},
+                    "configOptions": [{"id": "model", "currentValue": model},
                                       {"id": "thought_level", "currentValue": "medium"},
                                       {"id": "speed", "currentValue": "standard"}]})
     elif method == "session/set_mode":
@@ -152,7 +165,7 @@ def test_acp_client_full_roundtrip(fake_devin):
     with pytest.raises(devinacp.ACPError, match="unexpected model"):
         with_fake = devinacp.DevinACPClient(timeout=30)
         try:
-            with_fake.new_session(models=("wrong-family",))
+            with_fake.new_session(accept_model=lambda current: current == "wrong-family")
         finally:
             with_fake.close()
 
@@ -219,6 +232,29 @@ def test_send_uses_parsed_tool_calls_and_usage(fake_devin, monkeypatch):
     assert result["usage"]["input_tokens"] == 100
     assert result["usage"]["input_tokens_details"]["cached_tokens"] == 80
     p.close()
+
+
+@pytest.mark.parametrize(("requested", "selected"), [("swe-2-1-high", "swe-2-1-high"), ("auto", "adaptive")])
+def test_send_verifies_the_expected_model_family(fake_devin, requested, selected):
+    p = providers.DevinACP()
+    try:
+        assert p.send(agent(model=requested), None, "")["model"] == selected
+    finally:
+        p.close()
+
+
+def test_send_rejects_an_unknown_model_instead_of_prompting_the_cli_default(fake_devin, monkeypatch):
+    def reject_prompt(*args, **kwargs):
+        pytest.fail("the CLI fallback must not receive the prompt")
+
+    monkeypatch.setattr(devinacp.DevinACPClient, "prompt", reject_prompt)
+    p = providers.DevinACP()
+    try:
+        with pytest.raises(providers.HTTPStatusError) as caught:
+            p.send(agent(model="unknown-model"), None, "")
+        assert "unexpected model: swe-2-1-medium" in caught.value.body
+    finally:
+        p.close()
 
 
 def test_parse_output_accepts_a_complete_block_without_closing_fence():

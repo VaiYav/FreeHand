@@ -146,7 +146,8 @@ class DevinACPClient:
 
     # ---- sessions ----
 
-    def new_session(self, effort: str | None = None, speed: str | None = None, models: tuple[str, ...] = ()) -> str:
+    def new_session(self, effort: str | None = None, speed: str | None = None,
+                    accept_model: Callable[[str], bool] | None = None) -> str:
         result = self._request("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=60)
         session_id = result.get("sessionId")
         if not session_id:
@@ -155,8 +156,11 @@ class DevinACPClient:
             self._request("session/set_mode", {"sessionId": session_id, "modeId": "ask"}, timeout=15)
             current_model = next((o.get("currentValue") for o in result.get("configOptions") or []
                                   if o.get("id") == "model"), None)
-            if models and current_model and current_model not in models:
-                raise ACPError(f"Devin selected an unexpected model: {current_model}")
+            if accept_model:
+                if not current_model:
+                    raise ACPError("Devin did not report the selected model")
+                if not accept_model(current_model):
+                    raise ACPError(f"Devin selected an unexpected model: {current_model}")
             for name, value in (("thought_level", effort), ("speed", speed)):
                 if value is None:
                     continue

@@ -210,6 +210,43 @@ def test_switching_providers_keeps_other_conversations_and_shows_supported_optio
     clean(page)
 
 
+def test_draft_devin_options_follow_the_selected_variant(client, chrome_page, monkeypatch):
+    page = chrome_page
+    a, _, _ = services(client, monkeypatch)
+    models = ["swe-2-1-medium", "swe-2-1-medium-fast", "swe-2-1-high", "swe-2-1-max-fast"]
+    lists = ui.models_now
+    monkeypatch.setenv("DEVIN_API_KEY", "fixture-only")
+    monkeypatch.setattr(ui, "models_now", lambda cfg: models if cfg["provider"] == "devin" else lists(cfg))
+    monkeypatch.setattr(session, "devin_models", lambda cfg: models if cfg["provider"] == "devin" else [])
+    start(page, client, wb.create(client))
+    new_page(page)
+    mp.picker(page)
+    page.wait_for("Boolean(document.querySelector('[data-source=devin][title=swe-2-1-medium-fast]'))")
+    choose_group(page, "devin", "swe-2-1-medium-fast")
+    assert page.eval("[effortNow(), speedNow()]") == ["medium", "fast"]
+    mp.picker(page)
+    page.wait_for("Boolean(document.querySelector('[data-source=devin][title=swe-2-1-medium]'))")
+    choose_group(page, "devin", "swe-2-1-medium")
+    assert page.eval("[effortNow(), speedNow()]") == ["medium", "standard"]
+    mp.picker(page)
+    page.eval("document.querySelector('.efforts button:last-child').click()")
+    assert page.eval("effortNow()") == "high"
+    mp.picker(page)
+    assert page.eval("document.querySelector('.speeds').hidden")
+    page.eval("document.querySelector('.efforts button:first-child').click()")
+    mp.picker(page)
+    assert page.eval("[...document.querySelectorAll('.speeds button')].map(b => b.textContent)") == ["Standard", "Fast"]
+    page.eval("document.querySelector('.speeds button:last-child').click()")
+    mp.picker(page)
+    assert page.eval("[...document.querySelectorAll('.efforts button')].map(b => b.textContent)") == ["Medium", "Max"]
+    page.eval("document.querySelector('.efforts button:last-child').click(); ensureSession()")
+    cfg = client.hub.controller(page.eval("view.session")).agent.cfg
+    assert cfg["provider"] == "devin" and cfg["model"] == "swe-2-1-medium"
+    assert cfg["devin_effort"] == "max" and cfg["speed"] == "fast"
+    assert connections.state(client)["active"] == a
+    clean(page)
+
+
 def test_enter_on_a_group_row_switches_connections_too(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)

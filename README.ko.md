@@ -50,6 +50,7 @@ DeepSeek Harness와 비교한 결과, 실행한 모든 설정에서 가장 높�
 
 ## 소식
 
+- **[2026.12]** ⭐ Freehand에 스타를 눌러 주신 모든 분께 감사드립니다! [Stargazers 페이지](https://microsoft.github.io/FreeHand/stargazers/)에서 모두 확인할 수 있습니다.
 - **[2026.12]** 📄 [Freehand 논문](https://arxiv.org/abs/2612.02442)을 공개하고 `freehand-ai`를 [PyPI](https://pypi.org/project/freehand-ai/)에 오픈소스로 출시했습니다.
 
 ## 설치
@@ -250,7 +251,8 @@ AgentOpt 시리즈 프로젝트는 계속 추가될 예정입니다. 자세한 �
 @article{zeng2026freehand,
   title  = {Freehand: The Bitter Lesson Comes to Agent Harnesses},
   author = {Zeng, Zezi and Zhao, Yuke and Tian, Muzhao and Yang, Yifan and Dai, Qi and Liu, Bei and Qiu, Kai
-            and Zhao, Xinyi and Tian, Yurun and Li, Ji and Zhuang, Bohan and Zhu, Jihua and Luo, Chong},
+            and Luo, Zhaoxin and Li, Ji and Fu, Rao and Castro, Carlos and Fu, Shengyu and Zhuang, Bohan
+            and Zhu, Jihua and Luo, Chong},
   journal = {arXiv preprint arXiv:2612.02442},
   year   = {2026}
 }

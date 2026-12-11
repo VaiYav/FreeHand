@@ -52,6 +52,7 @@ modifications](CHANGELOG.md)
 
 ## Actualités
 
+- **[2026.12]** ⭐ Merci à toutes celles et ceux qui ont mis une étoile à Freehand ! Retrouvez-les tous sur la [page des stargazers](https://microsoft.github.io/FreeHand/stargazers/).
 - **[2026.12]** 📄 Publication de [l'article Freehand](https://arxiv.org/abs/2612.02442) et mise en open source de `freehand-ai` sur [PyPI](https://pypi.org/project/freehand-ai/).
 
 ## Installation
@@ -263,7 +264,8 @@ Si Freehand vous est utile dans vos recherches, merci de le citer :
 @article{zeng2026freehand,
   title  = {Freehand: The Bitter Lesson Comes to Agent Harnesses},
   author = {Zeng, Zezi and Zhao, Yuke and Tian, Muzhao and Yang, Yifan and Dai, Qi and Liu, Bei and Qiu, Kai
-            and Zhao, Xinyi and Tian, Yurun and Li, Ji and Zhuang, Bohan and Zhu, Jihua and Luo, Chong},
+            and Luo, Zhaoxin and Li, Ji and Fu, Rao and Castro, Carlos and Fu, Shengyu and Zhuang, Bohan
+            and Zhu, Jihua and Luo, Chong},
   journal = {arXiv preprint arXiv:2612.02442},
   year   = {2026}
 }

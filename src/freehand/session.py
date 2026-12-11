@@ -46,7 +46,7 @@ INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply wit
 USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
-                 "next_question",
+                 "next_question", "send_reasoning",
                  "context_window", "max_output_tokens", "model_options", "service_tier")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
@@ -290,8 +290,10 @@ def prepare_model_options(cfg: dict[str, Any]) -> None:
     provider = cfg.get("provider")
     if provider not in (providers.DEVIN, providers.DEVIN_ACP) or devin_models(cfg):
         return
+    if cfg.get("auth") == "none" and provider == providers.DEVIN:
+        return
     try:
-        key = providers.api_key(cfg.get("api_key_env"))
+        key = providers.api_key(providers.key_env(cfg, providers.get(provider)))
         refresh_models(key or "", cfg.get("api_base") or "", provider, timeout=5)
     except Exception:  # noqa: BLE001  (offline discovery leaves only known built-in effort choices)
         pass
@@ -431,7 +433,7 @@ def source_config(cfg: dict[str, Any], source: str) -> dict[str, Any]:
     if name == providers.CHAT and not spec:
         raise ValueError("Choose a saved connection or a service with an API address for Chat Completions.")
     service = service_settings(source) if spec else {}
-    return {"provider": name, "api_base": prov.api_base, "api_key_env": prov.api_key_env,
+    return {"provider": name, "api_base": prov.api_base, "api_key_env": None,
             "auth": (spec or {}).get("auth", "api_key") if spec else "auto",
             "model": DEFAULT_MODELS.get(name), "reasoning_effort": DEFAULT_CONFIG["reasoning_effort"],
             "workdir": str(cwd), "connection_id": "current", **service}
@@ -460,6 +462,7 @@ def model_config(cfg: dict[str, Any], value: str) -> dict[str, Any]:
         target = {**cfg, **dict.fromkeys(route_keys), **{k: target[k] for k in route_keys if k in target}}
         target["model_defaults"] = model_defaults(target)
     selected = {**target, "model": model}
+    selected["api_key_env"] = providers.key_env(selected, providers.get(selected.get("provider")))
     if different or model != cfg.get("model"):
         if cfg.get("speed") and not different:
             selected["service_tier"] = (target.get("model_defaults") or {}).get("service_tier")
@@ -601,13 +604,13 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
             return copilot.INSTALL
         return None if copilot.ready() else "Not signed in with GitHub Copilot. Run `freehand login copilot`."
     mode = str(cfg.get("auth") or "auto")
-    env = str(cfg.get("api_key_env") or prov.api_key_env)
+    env = str(providers.key_env(cfg, prov) or "")
     if mode == "google":
         return auth.google_problem()
     if name == providers.DEVIN:
         from freehand.runtime import devinconnect
         own = str(cfg.get("api_base") or prov.api_base).rstrip("/") == prov.api_base
-        if providers.api_key(env) or (own and devinconnect.load_api_key()):
+        if mode in ("auto", "api_key") and (providers.api_key(env) or (own and devinconnect.load_api_key())):
             return None
         return ("No Devin credential. Run `devin auth login` in the Devin CLI, set DEVIN_API_KEY, "
                 "or paste a key with `freehand login devin`.")
@@ -797,7 +800,7 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     config: dict[str, Any] = {"provider": name, "model": DEFAULT_MODELS.get(name),
                               "reasoning_effort": DEFAULT_CONFIG["reasoning_effort"], "workdir": str(cwd),
                               "auth": "auto",
-                              "api_key_env": prov.api_key_env, "retry_budget_s": RETRY_BUDGET_S}
+                              "api_key_env": None, "retry_budget_s": RETRY_BUDGET_S}
     if prov.api_base:
         config["api_base"] = prov.api_base
     same = bool(route) or (settings.get("provider") or _home_provider()) == name
@@ -814,20 +817,25 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
         config["saved_connection"] = True
     config["model_defaults"] = model_defaults({**config, **overrides})
     speed = overrides.pop("speed", None)
+    source_changed = False
     if source:
         overrides.pop("model")
-        prior_source = model_source(config)
+        source_changed = source != model_source(config)
         config = model_config(config, specified)
         if overrides.get("provider") and overrides["provider"] != config["provider"]:
             raise ValueError(f"{specified} selects {config['provider']}, but --provider selects {overrides['provider']}.")
+        if (overrides.get("api_base")
+                and overrides["api_base"].rstrip("/") != str(config.get("api_base") or "").rstrip("/")):
+            config.update(api_key_env=None, auth="auto")
         config["session_local_model"] = True
-        if source != prior_source and (problem := credentials_problem(config)):
-            raise ValueError(problem)
     else:
         model = str(specified or config.get("model") or "")
         config.update(model_changes(config, model))
     config.update(overrides)
     config.setdefault("context_window", context_window(str(config["model"])) if config.get("model") else None)
+    config["api_key_env"] = providers.key_env(config, providers.get(config.get("provider")))
+    if source_changed and (problem := credentials_problem(config)):
+        raise ValueError(problem)
     if overrides.get("reasoning_effort") or speed:
         prepare_model_options(config)
     config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))

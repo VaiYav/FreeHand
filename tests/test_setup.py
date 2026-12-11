@@ -82,6 +82,7 @@ def test_a_saved_api_key_signs_requests_and_is_never_printed(tmp_path, monkeypat
     try:
         session.save_setting("api_base", srv.url)
         session.save_setting("provider", providers.RESPONSES)
+        session.save_setting("api_key_env", "OPENAI_API_KEY")       # named: another address is not sent it otherwise
         monkeypatch.chdir(tmp_path)
         assert cli.main(["-p", "say hi"]) == 0
         assert srv.headers[0]["Authorization"] == "Bearer sk-saved-key"

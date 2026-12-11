@@ -421,7 +421,7 @@ def _provider_models(name: str, settings: dict, gw: dict | None) -> list[dict]:
     prov = providers.get(name)
     mine = (settings.get("provider") or session._home_provider()) == name
     base = str((mine and settings.get("api_base")) or prov.api_base)
-    env = str((mine and settings.get("api_key_env")) or prov.api_key_env)
+    env = providers.key_env({"api_base": base, "api_key_env": mine and settings.get("api_key_env")}, prov)
     if not base and name != providers.DEVIN_ACP:
         raise connections.DiscoveryGuidance('This provider has no address of its own: set "api_base" in config.json.')
     mode = settings.get("auth") if mine else "auto"
@@ -437,9 +437,7 @@ def _provider_models(name: str, settings: dict, gw: dict | None) -> list[dict]:
     if name == providers.DEVIN and not key and mode != "none" and base.rstrip("/") == prov.api_base:
         from freehand.runtime import devinconnect
         key = devinconnect.load_api_key()
-    if name == providers.DEVIN_ACP:
-        key = key or "devin-cli"            # the CLI itself is the credential; nothing to pass
-    if not key and mode != "none" and base.rstrip("/") == prov.api_base.rstrip("/"):
+    if not key and mode != "none" and name != providers.DEVIN_ACP and base.rstrip("/") == prov.api_base.rstrip("/"):
         raise connections.DiscoveryGuidance(session.credentials_problem(cfg) or f"Set {env}.")
     if name in (providers.ANTHROPIC, providers.DEVIN, providers.DEVIN_ACP):
         return [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}

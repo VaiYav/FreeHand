@@ -125,10 +125,31 @@ the active profile's fields remain at the top level for existing CLI/config work
 active connection alongside retry and shell limits. Gateway JSON still routes by model name and takes precedence
 over the endpoint. No connection discovery or inference is automatically run merely by opening Settings.
 
+### Choosing a model's provider, effort and speed
+
+The Models picker in the terminal (`/model`), browser and desktop shows models from signed-in providers and saved
+connections. Choose a provider's row to use it in the current conversation or the draft you are writing. Other
+conversations keep their own connection. Settings still controls the default for new conversations.
+
+Use `freehand models --all` to see qualified names for the terminal. For example:
+
+```bash
+freehand --model devin-acp:swe-2-1-medium --effort high --speed ultrafast
+```
+
+In the terminal, `/model devin-acp:swe-2-1-medium` switches a conversation, and `/effort` and `/speed` show its
+available controls. A saved connection can be addressed as `connection/<id>:<model>`. An unqualified model ID uses
+the current connection. Freehand converts the transcript when moving between API formats and carries over the
+messages and tool results.
+
+The picker offers speeds for eligible OpenAI Responses API-key models, supported Anthropic API models, and model
+variants advertised by the Devin catalog. Devin variants can offer different speeds at different reasoning efforts.
+Fast and Ultrafast may use premium pricing. The provider determines availability for your account.
+
 ### Responses processing tier
 
-**Settings → Models → Processing tier** sets `service_tier` for an OpenAI Responses connection, independently of
-model and reasoning effort. Web and desktop use the same setting; the conversation's model picker is unchanged.
+**Settings → Models → Processing tier** sets the default `service_tier` for an OpenAI Responses connection.
+The speed picker can override that tier for the current conversation on supported models.
 **Unspecified (server default)** removes the setting and omits the request field. It is not the same as explicitly
 choosing **Standard (default)**. A per-model tier overrides the connection's tier; **Inherit connection** (an absent
 or `null` model option) restores inheritance. Switching models restores that model's override or the connection default.

@@ -1,14 +1,11 @@
-"""On the new-session page the model picker lists the other saved connections' models in groups, and picking one
-makes that connection the default. Inside a conversation the picker stays limited to that conversation's
-connection, and with one connection the rows, their order and how a pick works are unchanged (the picker's
-combobox accessibility attributes are new in every picker)."""
+"""The picker groups models by connection and applies choices to the selected conversation."""
 from __future__ import annotations
 
 import json
 import threading
 import time
 
-from freehand import ui
+from freehand import session, ui
 import test_connections as connections
 import test_web_e2e as e2e
 import test_web_model_picker as mp
@@ -86,16 +83,14 @@ def clean(page):
     assert not page.console_errors, page.console_errors
 
 
-def test_groups_appear_only_on_the_new_session_page_with_two_or_more_connections(client, chrome_page, monkeypatch):
+def test_groups_appear_in_existing_and_new_conversations(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     sid = wb.create(client)
     start(page, client, sid)
     assert mp.picker(page) == [CLAUDE, "shared"]
-    # a conversation: no groups box at all — the rows, their order and how a pick works are as they always were
-    assert page.eval("document.querySelector('.pop.models .model-groups') === null")
-    assert page.eval("document.getElementById('model-groups') === null")
-    assert page.eval("document.querySelector('.pop.models input').getAttribute('aria-controls')") == "model-list"
+    page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
+    assert page.eval("document.querySelector('.model-list button .name').textContent.startsWith('A: ')")
     new_page(page)
     open_picker(page, 3)
     page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
@@ -144,11 +139,11 @@ def test_search_filters_the_groups_too(client, chrome_page, monkeypatch):
     e2e._press(page, "ArrowDown", 40)
     e2e._press(page, "Enter", 13)
     page.wait_for(f"modelNow() === {json.dumps(GEMINI[1])} && !document.querySelector('.pop.models')")
-    assert wb.get(client, "connections")[1]["active"] == c
+    assert wb.get(client, "connections")[1]["active"] == a
     clean(page)
 
 
-def test_clicking_a_groups_row_activates_that_connection_for_the_first_message(client, chrome_page, monkeypatch):
+def test_clicking_a_groups_row_selects_that_connection_for_the_first_message(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     start(page, client, wb.create(client))
@@ -160,14 +155,58 @@ def test_clicking_a_groups_row_activates_that_connection_for_the_first_message(c
     assert page.eval(CHIP) == DEEPSEEK[1]               # the chip shows the picked model at once
     assert page.eval("effortNow()") == "high"           # the effort pick is kept
     toasts = page.eval("[...document.querySelectorAll('.toast')].map((t) => t.textContent)")
-    assert f"New conversations will use B with {DEEPSEEK[1]}" in toasts
-    assert wb.get(client, "connections")[1]["active"] == b
+    assert f"Model: B:{DEEPSEEK[1]}, for this new session" in toasts
+    assert wb.get(client, "connections")[1]["active"] == a
     page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
     assert cfg["connection_id"] == b and cfg["api_base"] == B_BASE and cfg["model"] == DEEPSEEK[1]
     assert cfg["provider"] == "openai-chat" and cfg["reasoning_effort"] == "high"
     assert page.eval("view.state.model_calls") == 0
     assert page.eval(f"modelList('recent', {json.dumps(b)}).includes({json.dumps(DEEPSEEK[1])})")
+    clean(page)
+
+
+def test_switching_providers_keeps_other_conversations_and_shows_supported_options(client, chrome_page, monkeypatch):
+    page = chrome_page
+    a, b, _ = services(client, monkeypatch)
+    original_config = client.hub.controller(wb.create(client)).agent.cfg.copy()
+    sid, sibling = wb.create(client), wb.create(client)
+    real_efforts = session.model_efforts
+
+    def efforts(config, model=None):
+        target, _ = session.model_route(config, model)
+        return ["low", "max"] if target.get("connection_id") == b else real_efforts(config, model)
+
+    def speeds(config, model=None):
+        target, _ = session.model_route(config, model)
+        return ["standard", "fast", "ultrafast"] if target.get("connection_id") == b else []
+
+    monkeypatch.setattr(session, "model_efforts", efforts)
+    monkeypatch.setattr(session, "model_speeds", speeds)
+    start(page, client, sid)
+    open_picker(page, 3)
+    assert not page.eval("document.querySelector('.speeds button')")
+    page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
+    page.eval("document.querySelector('.pop.models input').focus()")
+    page.call("Input.insertText", {"text": "B:shared"})
+    assert page.eval("document.querySelector('.model-groups button.on .name').textContent") == "B: Shared"
+    e2e._press(page, "Enter", 13)
+    page.wait_for(f"view.state.source === 'connection/{b}' && view.state.model === 'shared'")
+    assert mp.picker(page) == ["shared", *DEEPSEEK]
+    assert page.eval("[...document.querySelectorAll('.efforts button')].map(b => b.textContent)") == ["Low", "Max"]
+    assert page.eval("[...document.querySelectorAll('.speeds button')].map(b => b.textContent)") == [
+        "Standard", "Fast", "Ultrafast",
+    ]
+    page.eval("document.querySelector('.speeds button:last-child').click()")
+    page.wait_for("view.state.speed === 'ultrafast'")
+    mp.picker(page)
+    page.eval("document.querySelector('.efforts button:first-child').click()")
+    page.wait_for("view.state.reasoning_effort === 'low'")
+    cfg = client.hub.controller(sid).agent.cfg
+    assert cfg["provider"] == "openai-chat" and cfg["api_base"] == B_BASE
+    assert cfg["speed"] == "ultrafast" and cfg["reasoning_effort"] == "low"
+    assert connections.state(client)["active"] == a
+    assert client.hub.controller(sibling).agent.cfg == original_config
     clean(page)
 
 
@@ -187,7 +226,7 @@ def test_enter_on_a_group_row_switches_connections_too(client, chrome_page, monk
     assert page.eval("document.querySelector('.pop.models button.on')?.title") == DEEPSEEK[0]
     e2e._press(page, "Enter", 13)
     page.wait_for(f"modelNow() === {json.dumps(DEEPSEEK[0])} && !document.querySelector('.pop.models')")
-    assert wb.get(client, "connections")[1]["active"] == b
+    assert wb.get(client, "connections")[1]["active"] == a
     assert page.eval(CHIP) == DEEPSEEK[0]
     page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
@@ -281,7 +320,7 @@ def test_a_late_group_answer_is_not_drawn_into_a_reopened_panel(client, chrome_p
     open_picker(page, 3)
     page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
     page.eval("closeMenus(); window.realFetch = window.fetch; window.groupRequests = []; "
-              "fetch = (url, opts) => String(url).includes('/models?connection=') "
+              "fetch = (url, opts) => String(url).includes('/models?source=') "
               "? new Promise((resolve, reject) => groupRequests.push({url, resolve, reject})) : realFetch(url, opts)")
     page.eval("pickModelAndEffort()")
     page.wait_for("groupRequests.length === 2")
@@ -332,11 +371,11 @@ def test_a_failing_connection_shows_its_error_inline_and_the_rest_still_work(cli
     # the server's categorised message, inline (a fixture's raw text never leaves the server)
     assert got["C"]["notes"][0] == "Credentials are unavailable. Check the key variable or sign in again."
     choose_group(page, b, DEEPSEEK[0])              # the panel and the other groups keep working
-    assert wb.get(client, "connections")[1]["active"] == b
+    assert wb.get(client, "connections")[1]["active"] == a
     clean(page)
 
 
-def test_a_connection_without_a_default_model_saves_the_pick_and_activates(client, chrome_page, monkeypatch):
+def test_a_connection_without_a_default_model_can_be_picked(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     d = connections.add(client, "D", {"provider": "openai-chat", "api_base": "https://d.example/v1",
@@ -356,8 +395,8 @@ def test_a_connection_without_a_default_model_saves_the_pick_and_activates(clien
     assert {g["name"] for g in groups(page)} == {CURRENT_NAME, "B", "C", "D"}
     choose_group(page, d, "d-two")
     toasts = page.eval("[...document.querySelectorAll('.toast')].map((t) => t.textContent)")
-    assert any("Saved d-two as D's default" in t and "new conversations will use D" in t for t in toasts)
-    assert wb.get(client, "connections")[1]["active"] == d
+    assert "Model: D:d-two, for this new session" in toasts
+    assert wb.get(client, "connections")[1]["active"] == a
     assert page.eval(CHIP) == "d-two"
     page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
@@ -489,16 +528,15 @@ def test_the_grouped_panel_in_chinese_shows_no_untranslated_chrome(client, chrom
     page.wait_for("document.querySelector('.model-heading').textContent === 'A · 默认'")
     choose_group(page, b, DEEPSEEK[1])
     page.wait_for("[...document.querySelectorAll('.toast')].some((t) => "
-                  f"t.textContent.includes('新会话将使用 B 的 {DEEPSEEK[1]}'))")
-    # a connection without a default model: the save-and-activate toast is translated too
+                  f"t.textContent.includes('模型：B:{DEEPSEEK[1]}，用于这个新会话'))")
     page.eval("pickModelAndEffort()")
     page.wait_for("!view.modelsLoading"
                   " && document.querySelectorAll('.pop.models .model-group').length === 4")
-    page.wait_for("document.querySelectorAll('.model-groups button').length === 5")   # A is back as a group
+    page.wait_for("document.querySelectorAll('.model-groups button').length === 8")
     choose_group(page, d, "d-two")
     page.wait_for("[...document.querySelectorAll('.toast')].some((t) => "
-                  "t.textContent.includes('d-two 已保存为 D 的默认模型；新会话将使用 D'))")
-    assert wb.get(client, "connections")[1]["active"] == d
+                  "t.textContent.includes('模型：D:d-two，用于这个新会话'))")
+    assert wb.get(client, "connections")[1]["active"] == a
     clean(page)
 
 
@@ -507,8 +545,7 @@ ON = ("(() => { const b = document.querySelector('.pop.models button.on');"
 
 
 def test_picking_after_an_edit_elsewhere_does_not_overwrite_it(client, chrome_page, monkeypatch):
-    # the save-and-activate path must set only the model on the stored profile: edits made in another window
-    # after the panel opened (name, address, processing tier) survive the pick
+    # Edits to the profile made while the picker was open survive the draft model choice.
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     d = connections.add(client, "D", {"provider": "openai-chat", "api_base": "https://d.example/v1",
@@ -531,37 +568,28 @@ def test_picking_after_an_edit_elsewhere_does_not_overwrite_it(client, chrome_pa
     choose_group(page, d, "d-two")
     item = next(i for i in connections.state(client)["items"] if i["id"] == d)
     assert item["name"] == "D moved" and item["config"]["api_base"] == "https://d2.example/v1"
-    assert item["config"].get("service_tier") == "flex" and item["config"].get("model") == "d-two"
-    assert connections.state(client)["active"] == d
+    assert item["config"].get("service_tier") == "flex" and not item["config"].get("model")
+    assert connections.state(client)["active"] == a
     toasts = page.eval("[...document.querySelectorAll('.toast')].map((t) => t.textContent)")
-    assert any("Saved d-two as D's default" in t and "new conversations will use D" in t for t in toasts)
+    assert "Model: D:d-two, for this new session" in toasts
     clean(page)
 
 
-def test_an_overview_reload_during_the_pick_keeps_the_picked_model(client, chrome_page, monkeypatch):
-    # the sidebar polls /api/state while the pick's own reload is in flight; the picked model must take the
-    # scope of the pick's answer, not of view.overview (which the poll may supersede)
+def test_a_draft_provider_choice_survives_another_windows_default_change(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     start(page, client, wb.create(client))
     new_page(page)
     open_picker(page, 3)
     page.wait_for("document.querySelectorAll('.model-groups button').length === 6")
-    page.eval("window.realApi = api; window.polled = false; api = (u, b) => {"
-              " const p = realApi(u, b);"
-              " if (!u.startsWith('/api/state')) return p;"
-              " if (window.armed && !window.polled) { window.polled = true; setTimeout(() => loadOverview(), 20); }"
-              " return p.then((x) => new Promise((r) => setTimeout(() => r(x), 200))); }; window.armed = true;")
-    page.eval(f"[...document.querySelectorAll('.model-groups button')]"
-              f".find((b) => b.dataset.connection === {json.dumps(b)} && b.title === {json.dumps(DEEPSEEK[1])})"
-              ".click()")
-    page.wait_for("window.polled && !document.querySelector('.pop.models')")
-    time.sleep(1.0)
+    choose_group(page, b, DEEPSEEK[1])
+    assert connections.post(client, operation="activate", id=c)[0] == 200
+    page.eval("loadOverview()")
     assert page.eval(CHIP) == DEEPSEEK[1]
-    page.eval("api = realApi")
     page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
     assert cfg["connection_id"] == b and cfg["model"] == DEEPSEEK[1]
+    assert connections.state(client)["active"] == c
     clean(page)
 
 
@@ -604,7 +632,7 @@ def test_a_late_group_answer_keeps_the_keyboard_highlight(client, chrome_page, m
         assert page.eval(ON) == moved_to               # B's answer did not move the highlight
         e2e._press(page, "Enter", 13)
         page.wait_for(f"modelNow() === {json.dumps(GEMINI[0])} && !document.querySelector('.pop.models')")
-        assert wb.get(client, "connections")[1]["active"] == c
+        assert wb.get(client, "connections")[1]["active"] == a
     finally:
         gate.set()
     clean(page)
@@ -639,7 +667,7 @@ def test_a_late_group_answer_does_not_move_rows_under_the_pointer(client, chrome
         click_at(page, target["x"], target["y"])
         page.wait_for("!document.querySelector('.pop.models')")
         time.sleep(0.5)
-        assert wb.get(client, "connections")[1]["active"] == c
+        assert wb.get(client, "connections")[1]["active"] == a
     finally:
         gate.set()
     clean(page)
@@ -687,7 +715,7 @@ def test_namesake_options_are_distinguished_by_their_group(client, chrome_page, 
     for n in tree:
         role = (n.get("role") or {}).get("value")
         name = (n.get("name") or {}).get("value")
-        if role == "option" and name and name.lower().startswith("shared"):
+        if role == "option" and name and name.lower().endswith(": shared"):
             chain, cur = [], parent.get(n["nodeId"])
             while cur and len(chain) < 6:
                 p = by_id[cur]
@@ -696,7 +724,7 @@ def test_namesake_options_are_distinguished_by_their_group(client, chrome_page, 
                     break
                 cur = parent.get(cur)
             out.append({"name": name, "ancestors": chain})
-    assert len({json.dumps(o) for o in out}) == len(out), "namesake options are indistinguishable"
+    assert len({o["name"] for o in out}) == len(out) == 3
 
 
 def test_an_exact_id_another_connection_lists_is_highlighted_there(client, chrome_page, monkeypatch):
@@ -718,7 +746,7 @@ def test_an_exact_id_another_connection_lists_is_highlighted_there(client, chrom
     assert page.eval("document.querySelector('.model-list button').textContent") == f"Use “{DEEPSEEK[0]}”"
     e2e._press(page, "Enter", 13)
     page.wait_for(f"modelNow() === {json.dumps(DEEPSEEK[0])} && !document.querySelector('.pop.models')")
-    assert wb.get(client, "connections")[1]["active"] == b
+    assert wb.get(client, "connections")[1]["active"] == a
     page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
     assert cfg["connection_id"] == b and cfg["model"] == DEEPSEEK[0]
@@ -824,7 +852,7 @@ def test_typing_an_exact_id_of_a_group_wins_over_a_prefix_match_of_the_default_l
     assert page.eval("document.querySelector('.model-list button').title") == "d-twox"   # kept, not preselected
     e2e._press(page, "Enter", 13)
     page.wait_for("modelNow() === 'd-two' && !document.querySelector('.pop.models')")
-    assert wb.get(client, "connections")[1]["active"] == b
+    assert wb.get(client, "connections")[1]["active"] == a
     page.eval("ensureSession()")
     cfg = client.hub.controller(page.eval("view.session")).agent.cfg
     assert cfg["connection_id"] == b and cfg["model"] == "d-two"

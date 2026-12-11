@@ -195,6 +195,7 @@
     "What should the model do?": "希望模型做些什么？",
     "Message to the model": "发给模型的消息",
     "Model and reasoning effort": "模型与推理强度",
+    "Speed": "速度", "Standard": "标准", "Fast": "快速", "Ultrafast": "极速",
     "Attach images or files": "附加图片或文件",
     "Session menu": "会话菜单",
     "Rename (Enter or F2)": "重命名（Enter 或 F2）",

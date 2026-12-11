@@ -95,6 +95,10 @@ def credential(config: dict) -> dict:
         from freehand.runtime import copilot
         return {"source": "sign-in" if copilot.ready() else "", "variable": "COPILOT_GITHUB_TOKEN",
                 "ready": copilot.ready(), "saved": False}
+    if prov.name == providers.DEVIN_ACP:
+        from freehand.runtime import devinacp
+        ready = bool(devinacp.devin_binary())
+        return {"source": "Devin CLI" if ready else "", "variable": "", "ready": ready, "saved": False}
     mode = config.get("auth") or "auto"
     if mode == "google":                                    # Vertex AI: the Google Cloud sign-in, never a saved key
         ready = auth.google_problem() is None
@@ -111,6 +115,10 @@ def credential(config: dict) -> dict:
             source = "environment"
         elif auth.Store().api_keys().get(env):
             source = "saved"
+    if not source and prov.name == providers.DEVIN:
+        from freehand.runtime import devinconnect
+        if str(config.get("api_base") or prov.api_base).rstrip("/") == prov.api_base and devinconnect.load_api_key():
+            source = "Devin CLI"
     return {"source": source, "variable": env, "ready": bool(source),
             "saved": bool(auth.Store().api_keys().get(env))}
 
@@ -328,12 +336,14 @@ def picker_config(cid: str | None, cwd: Path) -> dict:
     prov = providers.get(config.get("provider") or providers.RESPONSES)
     cfg.update(provider=prov.name, api_base=prov.api_base, api_key_env=prov.api_key_env, auth="auto", gateway=None)
     cfg.update(config)
+    cfg.setdefault("reasoning_effort", session.DEFAULT_CONFIG["reasoning_effort"])
     # A profile without an explicit model runs the provider's default (new_config sets it); current answers it.
     cfg.setdefault("model", session.DEFAULT_MODELS.get(prov.name))
     gw = config.get("gateway")
     if gw:
         cfg.update(session.gateway_route(str(config.get("model") or session.DEFAULT_MODEL), gw))
     cfg["connection_id"] = cid
+    cfg["saved_connection"] = True
     return cfg
 
 

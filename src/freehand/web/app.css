@@ -682,8 +682,8 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.models .model-list button.current { font-weight: 600; }
 .pop.models .model-list .i { width: 15px; height: 15px; flex: none; color: var(--violet); }
 .pop.models .empty { color: var(--muted); font-size: 13px; padding: 10px; margin: 0; }
-.pop.models .efforts { border-top: 1px solid var(--hair); padding: 6px 4px 2px; }
-.pop.models .efforts .sub { display: block; padding: 0 6px 6px; }
+.pop.models :is(.efforts, .speeds) { border-top: 1px solid var(--hair); padding: 6px 4px 2px; }
+.pop.models :is(.efforts, .speeds) .sub { display: block; padding: 0 6px 6px; }
 .pop.models .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
 .pop.models .seg button { flex: 1; justify-content: center; padding: 4px 0; font-size: 12.5px; border-radius: 6px;
                           color: var(--muted); }

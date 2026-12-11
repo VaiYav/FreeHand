@@ -1,0 +1,96 @@
+"""Model selections are scoped to a conversation and reach the selected API."""
+import json
+
+from fake_providers import FakeAnthropic, FakeChat, text
+from fakes import FakeResponses, say
+import test_workbench as wb
+from test_connections import add
+from freehand import session
+from freehand.runtime import providers
+
+client = wb.client
+
+
+def test_switch_keeps_history_and_other_conversations_on_their_own_provider(client):
+    a = FakeResponses([[say("first reply")], [say("parallel reply")]])
+    b = FakeChat([{"content": "switched reply"}])
+    try:
+        primary = add(client, "Responses", {"provider": providers.RESPONSES, "model": "shared",
+                                           "api_base": a.url, "auth": "api_key"}, key="key-a", default=True)
+        other = add(client, "Chat", {"provider": providers.CHAT, "model": "shared",
+                                     "api_base": b.url, "auth": "api_key"}, key="key-b")
+        first = client.hub.controller(wb.create(client, no_project=True))
+        second = client.hub.controller(wb.create(client, no_project=True))
+        first.send("before switching")
+        first.worker.join(timeout=10)
+        assert not first.busy
+        url = f"/api/sessions/{first.dir.name}/config"
+        assert client.request(url, {"key": "model", "value": f"connection/{other}:shared"})[0] == 200
+        first.send("after switching")
+        second.send("stay here")
+        for controller in (first, second):
+            controller.worker.join(timeout=10)
+            assert not controller.busy
+        assert [r["model"] for r in a.requests] == ["shared", "shared"]
+        assert [r["model"] for r in b.requests] == ["shared"]
+        assert a.headers[1]["Authorization"] == "Bearer key-a"
+        assert b.headers[0]["authorization"] == "Bearer key-b"
+        history = json.dumps(b.requests[0]["messages"])
+        assert "before switching" in history and "first reply" in history and "after switching" in history
+        assert "enc0" not in history
+        assert session.load_settings()["active_connection"] == primary
+        assert json.loads((first.dir / "config.json").read_text())["provider"] == providers.CHAT
+        assert second.agent.cfg["provider"] == providers.RESPONSES
+    finally:
+        a.close()
+        b.close()
+
+
+def test_draft_model_effort_and_speed_are_applied_before_first_request(client, monkeypatch):
+    # Keep the native Anthropic feature check while routing its SDK to the scripted local service.
+    server = FakeAnthropic([[text("ready")]])
+    anthropic_client = providers.anthropic_client
+    monkeypatch.setattr(providers, "anthropic_client",
+                        lambda token, _base, **options: anthropic_client(token, server.url, **options))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-key")
+    original = session.load_settings()
+    try:
+        choice = {"model": "anthropic:claude-opus-5-5", "reasoning_effort": "low"}
+        assert client.request("/api/sessions", {**choice, "speed": "ultrafast"})[0] == 400
+        assert not list(session.sessions_dir().glob("*/config.json"))
+        status, created = client.request("/api/sessions", {**choice, "speed": "fast"})
+        assert status == 200, created
+        controller = client.hub.controller(created["id"])
+        assert controller.state()["speeds"] == ["standard", "fast"]
+        controller.send("hello")
+        controller.worker.join(timeout=30)
+        assert not controller.busy
+        assert server.requests[0]["model"] == "claude-opus-5-5"
+        assert server.requests[0]["output_config"]["effort"] == "low"
+        assert server.requests[0]["speed"] == "fast"
+        assert session.load_settings() == original
+    finally:
+        server.close()
+
+
+def test_pending_model_options_follow_the_selected_provider(client, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-other")
+    original = session.load_settings()
+    controller = client.hub.controller(wb.create(client))
+    controller.busy = True
+    controller.configure("model", "anthropic:claude-opus-5-5")
+    controller.configure("reasoning_effort", "low")
+    controller.configure("speed", "fast")
+    assert controller.agent.provider.name == providers.RESPONSES
+    assert controller.state()["speeds"] == ["standard", "fast"]
+    controller.busy = False
+    assert controller.apply_pending() is None
+    assert controller.agent.provider.name == providers.ANTHROPIC
+    assert controller.state()["reasoning_effort"] == "low"
+    assert controller.state()["speed"] == "fast"
+    controller.configure("model", "openai-responses:gpt-6.1-sol")
+    controller.configure("speed", "ultrafast")
+    cfg = controller.agent.cfg
+    assert cfg["service_tier"] == "ultrafast" and cfg["api_key_env"] == "OPENAI_API_KEY"
+    assert session.load_settings() == original

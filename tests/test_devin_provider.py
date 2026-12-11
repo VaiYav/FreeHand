@@ -1,10 +1,11 @@
 """Offline tests for the Devin Connect-RPC provider."""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 from freehand import session
-from freehand.runtime import devinconnect, providers
+from freehand.runtime import auth, devinconnect, providers
 
 
 def agent(items=(), **cfg):
@@ -138,3 +139,135 @@ def test_login_devin_reuses_the_cli_credential_without_copying_it(tmp_path, monk
     settings = session.load_settings()
     assert settings["provider"] == providers.DEVIN and settings["model"] == "swe-2-1-medium"
     assert not session.auth.Store().api_keys().get("DEVIN_API_KEY")
+
+
+def test_models_all_groups_every_ready_provider_and_marks_the_home_one(monkeypatch, capsys):
+    from freehand import cli
+    monkeypatch.setattr(providers, "api_key", lambda env: None)
+    monkeypatch.setattr(providers._devinconnect, "load_api_key", lambda: "cli-token")
+    monkeypatch.setattr(providers._devinacp, "devin_binary", lambda: None)
+    monkeypatch.setattr(auth.Store, "has_login", lambda self: True)
+    monkeypatch.setattr(auth.Store, "access_token", lambda self: "fixture-only")
+    monkeypatch.setattr(session, "refresh_models", lambda *a, **k: [{"slug": "shared"}])
+    assert cli.main(["models", "--all"]) == 0
+    out = capsys.readouterr().out
+    assert "devin · Devin · provider of new sessions" in out
+    assert "devin-acp" not in out
+    assert "  openai-responses:shared\n" in out and "  devin:shared\n" in out
+
+
+def test_models_all_hides_a_broken_provider_behind_its_section(monkeypatch, capsys):
+    from freehand import cli
+    monkeypatch.setattr(providers, "api_key", lambda env: None)
+    monkeypatch.setattr(providers._devinconnect, "load_api_key", lambda: "cli-token")
+    monkeypatch.setattr(providers._devinacp, "devin_binary", lambda: None)
+    monkeypatch.setattr(auth.Store, "has_login", lambda self: True)
+    monkeypatch.setattr(auth.Store, "access_token", lambda self: "fixture-only")
+
+    def refresh(key, base, provider=providers.RESPONSES, **kwargs):
+        if provider == providers.DEVIN:
+            raise RuntimeError("fixture outage")
+        return [{"slug": "fixture-model"}]
+
+    monkeypatch.setattr(session, "refresh_models", refresh)
+    assert cli.main(["models", "--all"]) == 1
+    output = capsys.readouterr()
+    assert "openai-responses:fixture-model" in output.out
+    assert "Could not list models" in output.err and "fixture outage" not in output.err
+
+
+def test_cli_provider_model_effort_and_speed_reach_the_wire(tmp_path, monkeypatch, capsys):
+    from fakes import FakeResponses, say
+    from freehand import cli
+    server = FakeResponses([[say("response")]])
+    try:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(providers.Responses, "api_base", server.url + "/v1")
+        monkeypatch.setenv("OPENAI_API_KEY", "fixture-only")
+        assert cli.main(["--model", "openai-responses:gpt-6.2-sol", "--speed", "ultrafast", "--effort", "low",
+                         "-p", "hello"]) == 0
+        assert server.requests[0]["model"] == "gpt-6.2-sol"
+        assert server.requests[0]["service_tier"] == "ultrafast"
+        assert server.requests[0]["reasoning"]["effort"] == "low"
+        assert cli.main(["--model", "openai-responses:fixture-model", "--speed", "fast", "-p", "hello"]) == 2
+        assert "speed of fixture-model cannot be set" in capsys.readouterr().err
+        assert cli.main(["--provider", "anthropic", "--model", "openai-responses:gpt-6.2-sol", "-p", "hello"]) == 2
+        assert len(server.requests) == 1
+    finally:
+        server.close()
+
+
+def test_cli_resume_with_qualified_model_switches_and_persists_the_route(tmp_path, monkeypatch):
+    from fake_providers import FakeAnthropic, text
+    from fakes import FakeResponses, say
+    from freehand import cli
+    first = FakeResponses([[say("first reply")]])
+    second = FakeAnthropic([[text("second reply")], [text("third reply")]])
+    try:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-only")
+        session.write_settings({"api_base": first.url, "model": "shared", "connections": {"claude": {
+            "name": "Second provider", "config": {"provider": providers.ANTHROPIC, "api_base": second.url},
+        }}})
+        before = session.settings_path().read_bytes()
+        assert cli.main(["-p", "first message"]) == 0
+        directory = session.for_cwd(tmp_path, interactive_only=False)[0]["path"]
+        assert cli.main(["--resume", directory.name, "--model", "connection/claude:shared",
+                         "-p", "second message"]) == 0
+        assert cli.main(["--resume", directory.name, "-p", "third message"]) == 0
+        assert len(first.requests) == 1 and len(second.requests) == 2
+        assert all(req["model"] == "shared" for req in second.requests)
+        assert "first reply" in json.dumps(second.requests[0]["messages"])
+        cfg = json.loads((directory / "config.json").read_text())
+        assert cfg["provider"] == providers.ANTHROPIC and cfg["connection_id"] == "claude"
+        assert session.settings_path().read_bytes() == before
+    finally:
+        first.close()
+        second.close()
+
+
+def test_terminal_background_catalog_refresh_does_not_use_chatgpt_signin_on_other_routes(monkeypatch):
+    from freehand import ui
+    queued = []
+    monkeypatch.setattr(ui.threading, "Thread", lambda **kwargs: queued.append(kwargs))
+    terminal = object.__new__(ui.Interactive)
+    terminal.agent = SimpleNamespace(cfg={"provider": providers.DEVIN, "api_base": providers.DevinChat.api_base})
+    terminal.refresh_models_later()
+    terminal.agent.cfg = {"provider": providers.RESPONSES, "api_base": "https://example.invalid/v1", "auth": "chatgpt"}
+    terminal.refresh_models_later()
+    assert not queued
+
+
+def test_terminal_picker_switches_same_named_models_and_validates_speed(tmp_path, monkeypatch):
+    from repl_driver import Driver, wait_until
+    model = "gpt-6.2-sol"
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-only")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-only")
+    session.write_settings({"model": model, "active_connection": "current", "connections": {
+        "current": {"name": "First provider", "config": {"model": model}, "models": [model]},
+        "second": {"name": "Second provider", "config": {"provider": providers.ANTHROPIC, "model": model},
+                   "models": [model]},
+    }})
+    directory = session.create(tmp_path, interactive=True)
+    drv = Driver(directory, tmp_path)
+    try:
+        drv.send("/speed fast\r")
+        wait_until(lambda: "Speed: fast" in drv.out, what="speed selection")
+        assert drv.app.agent.cfg["service_tier"] == "fast"
+        drv.wait_idle()
+        drv.send("/model\r")
+        wait_until(lambda: drv.app.asking == "Model", what="provider model picker")
+        drv.send("\x1b[B\r")
+        wait_until(lambda: "(connection/second)" in drv.out, what="other provider with the same model ID")
+        assert drv.app.agent.cfg["provider"] == providers.ANTHROPIC
+        assert not drv.app.agent.cfg.get("service_tier")
+        assert session.load_settings()["active_connection"] == "current"
+        drv.wait_idle()
+        drv.send("/speed ultrafast\r")
+        wait_until(lambda: "cannot be set" in drv.out, what="unsupported speed is rejected")
+        drv.wait_idle()
+        drv.send("/effort medium\r")
+        wait_until(lambda: "Reasoning effort: medium" in drv.out, what="new provider effort")
+        assert json.loads((directory / "config.json").read_text())["reasoning_effort"] == "medium"
+    finally:
+        drv.quit()

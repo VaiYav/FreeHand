@@ -39,20 +39,21 @@ def load_api_key() -> str | None:
     key = os.environ.get("DEVIN_API_KEY", "").strip()
     if key:
         return key
-    path = Path(os.environ.get("DEVIN_CREDENTIALS") or (Path.home() / ".local/share/devin/credentials.toml"))
+    data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
+    path = Path(os.environ.get("DEVIN_CREDENTIALS") or (data / "devin" / "credentials.toml"))
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if not stripped.startswith("windsurf_api_key") or "=" not in stripped:
+            name, sep, raw = line.partition("=")
+            if not sep or name.strip() != "windsurf_api_key":
                 continue
-            raw = stripped.split("=", 1)[1].strip()
+            raw = raw.strip()
             try:
                 value = json.loads(raw)
             except ValueError:
                 value = raw.strip('"')
             if isinstance(value, str) and value:
                 return value
-    except OSError:
+    except (OSError, UnicodeError):
         pass
     return None
 

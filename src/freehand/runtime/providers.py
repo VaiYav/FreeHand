@@ -1109,6 +1109,7 @@ class DevinChat(Chat):
     DEFAULT_EFFORT = {"swe-2": "medium", "swe-2-1": "medium", "swe-2-flash": "medium", "gemini-4-argon": "medium"}
     ALIASES = {"swe2": "swe-2", "swe-2-0": "swe-2", "swe2-1": "swe-2-1", "swe-2.1": "swe-2-1"}
     TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    SPEED_SUFFIXES = {"fast": "fast", "priority": "fast", "lightning": "ultrafast", "ultrafast": "ultrafast"}
 
     @classmethod
     def _tier_index(cls, effort: str) -> int:
@@ -1147,6 +1148,70 @@ class DevinChat(Chat):
             return name
         chosen = suffix or str(effort or "") or cls.DEFAULT_EFFORT.get(base) or variants[0]
         return base + "-" + cls._nearest_variant(chosen, variants)
+
+    @classmethod
+    def variant(cls, model: str) -> tuple[str, str, str]:
+        name = cls.ALIASES.get(model, model).replace(".", "-")
+        # A Fusion UID includes the exact IDs of both companion models.
+        if name.startswith("fusion-"):
+            return name, "", "standard"
+        base, _, suffix = name.rpartition("-")
+        speed = cls.SPEED_SUFFIXES.get(suffix, "standard")
+        if speed != "standard":
+            name, (base, _, suffix) = base, base.rpartition("-")
+        return (base, suffix, speed) if suffix in cls.TIERS else (name, "", speed)
+
+    @classmethod
+    def variants(cls, model: str, catalog: list[str] | tuple[str, ...]) -> dict[tuple[str, str], str]:
+        family, _, _ = cls.variant(model)
+        variants = {}
+        for uid in catalog:
+            base, effort, speed = cls.variant(uid)
+            if base == family:
+                variants[effort, speed] = uid
+        return variants
+
+    @classmethod
+    def efforts(cls, model: str, catalog: list[str] | tuple[str, ...] = ()) -> list[str]:
+        family, _, _ = cls.variant(model)
+        variants = cls.variants(model, catalog)
+        offered = {effort for effort, _ in variants} if variants else cls.EFFORT_VARIANTS.get(family, ())
+        return [effort for effort in cls.TIERS if effort in offered]
+
+    @classmethod
+    def speeds(cls, model: str, catalog: list[str] | tuple[str, ...] = (), effort: str | None = None) -> list[str]:
+        variants = cls.variants(model, catalog)
+        if effort is None:
+            family, inherent_effort, _ = cls.variant(model)
+            fallback = "medium" if ("medium", "standard") in variants else ""
+            effort = inherent_effort or cls.DEFAULT_EFFORT.get(family, fallback)
+        offered = {speed for level, speed in variants if level == effort}
+        return [speed for speed in ("standard", "fast", "ultrafast") if speed in offered] if len(offered) > 1 else []
+
+    @classmethod
+    def selected_variant(cls, cfg: dict[str, Any]) -> str:
+        model = str(cfg.get("model") or "swe-2-1-medium")
+        effort, speed = cfg.get("devin_effort"), cfg.get("speed")
+        catalog = cfg.get("devin_models") or ()
+        if effort is None and speed is None:
+            return model if model in catalog else cls.selector(model, cfg.get("reasoning_effort"))
+        family, default_effort, default_speed = cls.variant(model)
+        variants = cls.variants(model, catalog)
+        wanted_effort = effort or default_effort
+        wanted_speed = speed or default_speed
+        if (wanted_effort, wanted_speed) in variants:
+            return variants[wanted_effort, wanted_speed]
+        if not variants and wanted_speed == "standard" and effort in cls.EFFORT_VARIANTS.get(family, ()):
+            return cls.selector(family, effort)
+        if not wanted_effort:
+            # A family alias can omit its default effort even when the speed variants spell it out.
+            wanted_effort = cls.DEFAULT_EFFORT.get(family, "medium")
+            if (wanted_effort, wanted_speed) in variants:
+                return variants[wanted_effort, wanted_speed]
+        if speed in (None, "standard") and effort is None and not variants:
+            return model
+        raise HTTPStatusError(400, f"{model} does not offer {wanted_effort or 'default'} "
+                                   f"effort at {wanted_speed} speed")
 
     @staticmethod
     def _flatten_content(content: Any) -> tuple[str, list[tuple[str, str]]]:
@@ -1196,7 +1261,7 @@ class DevinChat(Chat):
 
     def payload(self, agent: Any) -> dict[str, Any]:
         cfg = agent.cfg
-        selector = self.selector(cfg.get("model"), cfg.get("reasoning_effort"))
+        selector = self.selected_variant(cfg)
         messages: list[dict[str, Any]] = []
         for item in self.normalize_images(agent.items):
             role = item.get("role")
@@ -1241,7 +1306,8 @@ class DevinChat(Chat):
                 "output_tokens_details": {"reasoning_tokens": 0}}
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
-        key = token or _devinconnect.load_api_key()
+        host = str(agent.cfg.get("api_base") or self.api_base)
+        key = token or (_devinconnect.load_api_key() if host.rstrip("/") == self.api_base else None)
         if not key:
             raise HTTPStatusError(401, json.dumps({"error": {"message": "not signed in to Devin; run "
                                                                        "`devin auth login` or set DEVIN_API_KEY"}}))
@@ -1257,8 +1323,7 @@ class DevinChat(Chat):
         usage: dict[str, int] | None = None
         reasoning_started = False
         try:
-            events = _devinconnect.stream_chat(key, payload, ids, host=str(agent.cfg.get("api_base") or self.api_base),
-                                               timeout=response_timeout(agent))
+            events = _devinconnect.stream_chat(key, payload, ids, host=host, timeout=response_timeout(agent))
             for event in events:
                 kind_name = event.get("kind")
                 if kind_name == "text":
@@ -1672,6 +1737,8 @@ class Anthropic:
             "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
             "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
         }
+        if cfg.get("speed") in ("standard", "fast"):
+            params["speed"] = cfg["speed"]
         effort = str(cfg.get("reasoning_effort") or "medium")
         if not old and effort in ("none", "off"):    # Claude has no "none" effort: thinking is turned off instead
             params["thinking"] = {"type": "disabled"}
@@ -1699,7 +1766,11 @@ class Anthropic:
         params = self.params(agent)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
-        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+        wire = {**params}
+        if points:
+            wire["messages"] = mark_cache_points(params["messages"], points)
+        if "speed" in wire:
+            wire["extra_body"] = {"speed": wire.pop("speed")}
         try:
             with _SocketTracker(agent) as tracker:
                 _hook_httpx_sockets(client, tracker)
@@ -1782,19 +1853,17 @@ class Anthropic:
 
 # ----------------------------------------------------------------------------------------------------------------- #
 class DevinACP(Chat):
-    """Devin models through the official Devin CLI alone: `devin acp` in ask mode carries one stateless prompt
+    """Devin models through the official Devin CLI: `devin acp` in ask mode carries one stateless prompt
     per model call, and `devin models list` is the model catalog.
 
-    The model cannot act on the machine by itself (permission requests are always rejected); Freehand owns tool
-    execution as with every provider. The cost of staying on the supported surface: tool calls travel as fenced
-    JSON text the model must format correctly, the Devin agent's own prompt competes with the harness's
-    instructions, reasoning is not visible, and each call re-sends the conversation inside one prompt."""
+    Freehand runs the tools requested through fenced JSON text. The model must format those blocks correctly,
+    and each call re-sends the conversation inside one prompt."""
 
     name = DEVIN_ACP
     api_base = ""
     api_key_env = ""
 
-    TOOL_BLOCK = re.compile(r"```tool_call\b")
+    TOOL_BLOCK = re.compile(r"^[ \t]*```tool_call[ \t]*\r?$", re.MULTILINE)
 
     def __init__(self) -> None:
         self.client = None
@@ -1803,6 +1872,7 @@ class DevinACP(Chat):
     def close(self) -> None:
         if self.client is not None:
             self.client.close()
+            self.client = None
 
     # ---- text protocol: the transcript as one prompt, tool calls as fenced JSON ----
 
@@ -1886,7 +1956,7 @@ class DevinACP(Chat):
                 continue
             args = data.get("arguments")
             if not isinstance(args, dict):
-                args = {"command": str(args or "")}
+                continue
             calls.append({"id": f"call_acp_{len(calls)}", "type": "function",
                           "function": {"name": str(data["name"]),
                                        "arguments": json.dumps(args, ensure_ascii=False)}})
@@ -1920,16 +1990,24 @@ class DevinACP(Chat):
         if not _devinacp.devin_binary():
             raise HTTPStatusError(400, json.dumps({"error": {"message": "devin CLI is not installed or not on PATH"}}))
         cfg = agent.cfg
-        workdir = str(cfg.get("workdir") or ".")
+        model = DevinChat.selected_variant(cfg)
         try:
-            client = self.client_for(str(cfg.get("model") or ""))
+            client = self.client_for(model)
         except _devinacp.ACPError as exc:
             raise HTTPStatusError(400, json.dumps({"error": {"message": str(exc)}})) from None
         prompt = self.serialize(agent)
-        agent.sending({"model": cfg.get("model"), "messages": [{"role": "user", "content": prompt}]}, "messages")
+        agent.sending({"model": model, "messages": [{"role": "user", "content": prompt}]}, "messages")
         started = time.monotonic()
+        agent._last_transport = "devin-acp"
+        agent._resp = client
         try:
-            session_id = client.new_session(workdir)
+            catalog = cfg.get("devin_models") or ()
+            family = tuple(DevinChat.variants(model, catalog).values()) if model in catalog else ()
+            session_id = client.new_session(effort=cfg.get("devin_effort"), speed=cfg.get("speed"), models=family)
+        except _devinacp.ACPError as exc:
+            agent._resp = None
+            raise HTTPStatusError(400, str(exc)) from None
+        try:
             try:
                 result = client.prompt(session_id, prompt,
                                        on_chunk=lambda piece: agent._on_stream("response.output_text.delta",
@@ -1938,6 +2016,8 @@ class DevinACP(Chat):
                 client.delete_session(session_id)
         except _devinacp.ACPError as exc:
             raise StreamInterrupted(str(exc)) from None
+        finally:
+            agent._resp = None
         agent._on_stream("response.output_item.done", {})
         agent._on_stream("response.completed", {})
         content, calls = self.parse_output(result["text"])
@@ -1947,15 +2027,18 @@ class DevinACP(Chat):
         if result.get("reasoning"):
             msg["reasoning_content"] = result["reasoning"]
         usage = result["usage"]
+        stop = result["stop_reason"]
+        incomplete = {"reason": stop} if stop in ("max_tokens", "max_turn_requests") else None
         return {"output": msg,
                 "usage": {"input_tokens": usage["prompt"],
                           "input_tokens_details": {"cached_tokens": usage["cached"],
                                                    "cache_write_tokens": usage["cache_create"]},
                           "output_tokens": usage["completion"],
                           "output_tokens_details": {"reasoning_tokens": 0}},
-                "model": str(cfg.get("model") or ""), "status": "completed", "refusal": None,
-                "incomplete_details": None,
-                "duration_s": time.monotonic() - started, "stop_reason": result["stop_reason"]}
+                "model": model, "status": "incomplete" if incomplete else "completed",
+                "refusal": {"type": "refusal"} if stop == "refusal" else None,
+                "incomplete_details": incomplete,
+                "duration_s": time.monotonic() - started, "stop_reason": stop}
 
 
 class Copilot(Chat):

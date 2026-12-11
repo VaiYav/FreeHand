@@ -68,7 +68,8 @@ def test_parse_output_multiple_parallel_calls():
 # ---- JSON-RPC client against a fake devin-acp server ----
 
 FAKE_SERVER = r'''
-import json, sys
+import json, os, sys
+from pathlib import Path
 
 def reply(msg, result):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
@@ -79,12 +80,25 @@ for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method", "")
     if method == "initialize":
-        reply(msg, {"protocolVersion": 1})
+        reply(msg, {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"delete": {}}}})
     elif method == "session/new":
+        cwd = Path(msg["params"]["cwd"])
+        assert cwd.resolve() == Path.cwd().resolve() and cwd.is_dir()
+        config = json.loads((Path(os.environ["XDG_CONFIG_HOME"]) / "devin" / "config.json").read_text())
+        assert {"read", "write", "exec", "mcp__*"} <= set(config["permissions"]["deny"])
         sessions += 1
-        reply(msg, {"sessionId": "fake-%d" % sessions})
+        reply(msg, {"sessionId": "fake-%d" % sessions,
+                    "configOptions": [{"id": "model", "currentValue": "swe-2-1-medium"},
+                                      {"id": "thought_level", "currentValue": "medium"},
+                                      {"id": "speed", "currentValue": "standard"}]})
     elif method == "session/set_mode":
+        assert msg["params"]["modeId"] == "ask"
         reply(msg, {})
+    elif method == "session/set_config_option":
+        choice = msg["params"]
+        allowed = {"thought_level": "high", "speed": "ultrafast"}
+        assert choice["value"] == allowed[choice["configId"]]
+        reply(msg, {"configOptions": [{"id": choice["configId"], "currentValue": choice["value"]}]})
     elif method == "session/prompt":
         prompt = msg["params"]["prompt"][0]["text"]
         answer = "echo-of:" + prompt[-20:]
@@ -116,14 +130,14 @@ def write_fake(tmp_path, server_code):
 @pytest.fixture()
 def fake_devin(monkeypatch, tmp_path):
     fake = write_fake(tmp_path, FAKE_SERVER)
-    monkeypatch.setattr(devinacp.shutil, "which", lambda name: str(fake) if name == "devin" else None)
+    monkeypatch.setattr(devinacp, "devin_binary", lambda: str(fake))
     return fake
 
 
 def test_acp_client_full_roundtrip(fake_devin):
     client = devinacp.DevinACPClient(model="swe-2-1-medium", timeout=30)
     try:
-        sid = client.new_session("/tmp/work")
+        sid = client.new_session(effort="high", speed="ultrafast")
         assert sid == "fake-1"
         seen = []
         result = client.prompt(sid, "x" * 40, on_chunk=seen.append)
@@ -135,6 +149,12 @@ def test_acp_client_full_roundtrip(fake_devin):
     finally:
         client.close()
     assert client.proc.poll() is not None
+    with pytest.raises(devinacp.ACPError, match="unexpected model"):
+        with_fake = devinacp.DevinACPClient(timeout=30)
+        try:
+            with_fake.new_session(models=("wrong-family",))
+        finally:
+            with_fake.close()
 
 
 def test_acp_client_permission_requests_are_rejected(tmp_path, monkeypatch):
@@ -149,13 +169,15 @@ for line in sys.stdin:
         out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "s1"}}
     elif method == "session/prompt":
         # server asks the client for permission, expects a response, then finishes
-        ask = {"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission", "params": {}}
+        ask = {"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission",
+               "params": {"options": [{"kind": "allow_once", "optionId": "allow"},
+                                      {"kind": "reject_once", "optionId": "reject"}]}}
         sys.stdout.write(json.dumps(ask) + "\n")
         sys.stdout.flush()
         for answer in sys.stdin:            # wait for the client's answer to id 9001
             got = json.loads(answer)
             if got.get("id") == 9001:
-                assert got["result"]["outcome"]["outcome"] == "rejected"
+                assert got["result"]["outcome"] == {"outcome": "selected", "optionId": "reject"}
                 break
         out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "usage": {}}}
     elif method == "session/set_mode":
@@ -166,10 +188,10 @@ for line in sys.stdin:
     sys.stdout.flush()
 '''
     fake = write_fake(tmp_path, server)
-    monkeypatch.setattr(devinacp.shutil, "which", lambda name: str(fake) if name == "devin" else None)
+    monkeypatch.setattr(devinacp, "devin_binary", lambda: str(fake))
     client = devinacp.DevinACPClient(timeout=30)
     try:
-        sid = client.new_session("/tmp")
+        sid = client.new_session()
         result = client.prompt(sid, "hi")
         assert result["stop_reason"] == "end_turn"
     finally:
@@ -187,7 +209,7 @@ def test_send_uses_parsed_tool_calls_and_usage(fake_devin, monkeypatch):
                 "usage": {"prompt": 100, "completion": 10, "cached": 80, "cache_create": 5}}
 
     monkeypatch.setattr(devinacp.DevinACPClient, "prompt", fake_prompt)
-    monkeypatch.setattr(devinacp.DevinACPClient, "new_session", lambda self, cwd: "s1")
+    monkeypatch.setattr(devinacp.DevinACPClient, "new_session", lambda self, **options: "s1")
     monkeypatch.setattr(devinacp.DevinACPClient, "delete_session", lambda self, sid: None)
     p = providers.DevinACP()
     result = p.send(agent(), None, "")
@@ -219,3 +241,43 @@ def test_parse_output_two_blocks_one_unclosed():
     content, calls = providers.DevinACP.parse_output(text)
     assert len(calls) == 2
     assert "then" in content and "tool_call" not in content
+
+
+def test_parse_output_leaves_nondictionary_arguments_as_text():
+    text = 'sample:\n```tool_call\n{"name": "bash", "arguments": "echo hi"}\n```'
+    assert providers.DevinACP.parse_output(text) == (text, [])
+
+
+def test_devin_variants_route_only_supported_combinations():
+    variants = ["swe-2-1-medium", "swe-2-1-high", "swe-2-1-high-lightning", "swe-2-1-max-lightning",
+                "gpt-6-2-astra-high", "gpt-6-2-astra-high-priority", "swe-1-6-fast"]
+    cfg = {"model": "swe-2-1-high-lightning", "reasoning_effort": "low", "devin_models": variants}
+    assert providers.DevinChat.selected_variant(cfg) == "swe-2-1-high-lightning"
+    assert providers.DevinChat.selected_variant({**cfg, "speed": "standard"}) == "swe-2-1-high"
+    assert providers.DevinChat.selected_variant({**cfg, "devin_effort": "max"}) == "swe-2-1-max-lightning"
+    assert providers.DevinChat.efforts("swe-2-1-high", variants) == ["medium", "high", "max"]
+    assert providers.DevinChat.speeds("swe-2-1-high", variants) == ["standard", "ultrafast"]
+    assert providers.DevinChat.speeds("swe-2-1-high", variants, effort="medium") == []
+    assert providers.DevinChat.speeds("gpt-6-2-astra-high", variants) == ["standard", "fast"]
+    assert providers.DevinChat.speeds("swe-1-6-fast", variants) == []
+    with pytest.raises(providers.HTTPStatusError):
+        providers.DevinChat.selected_variant({**cfg, "speed": "fast"})
+
+
+def test_custom_devin_connect_endpoint_does_not_get_cli_key(monkeypatch):
+    def reject_cli_lookup():
+        pytest.fail("the CLI key belongs to Devin's standard endpoint")
+
+    monkeypatch.setattr(providers._devinconnect, "load_api_key", reject_cli_lookup)
+    with pytest.raises(providers.HTTPStatusError):
+        providers.DevinChat().send(agent(api_base="https://custom.example"), None, "")
+
+
+def test_devin_credentials_follow_cli_data_home_and_exact_field(tmp_path, monkeypatch):
+    for key in ("DEVIN_API_KEY", "DEVIN_CREDENTIALS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    data = tmp_path / "devin"
+    data.mkdir()
+    (data / "credentials.toml").write_text('windsurf_api_key_unused = "other"\nwindsurf_api_key = "fixture"\n')
+    assert providers._devinconnect.load_api_key() == "fixture"

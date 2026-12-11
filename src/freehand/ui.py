@@ -66,8 +66,9 @@ COMMAND_GROUPS = [
         "/quit": "leave (Ctrl-D also works)",
     }),
     ("Model", {
-        "/model": "switch the model",
+        "/model": "switch the model or provider",
         "/effort": "reasoning effort, among those the model takes",
+        "/speed": "generation speed, when the model offers a choice",
         "/usage": "this session's tokens and cost (and your ChatGPT plan's page)",
     }),
     ("Setup", {
@@ -1272,7 +1273,7 @@ class Interactive:
         self.image_paths: dict[int, str] = {}          # an image pasted as a file: its path, for the history
         self.pastes: dict[int, str] = {}
         self.prefill = ""
-        self.model_cache: dict[tuple[Any, Any], list[str]] = {}
+        self.model_cache: dict[tuple[str, ...], list[str]] = {}
         self.resumed = False
         self.context_estimate: tuple[float, Any] | None = None
         self.hold_lock = threading.RLock()
@@ -1598,13 +1599,20 @@ class Interactive:
                              + (f" · {share:.0%} context" if share else "") + (f" · {tail}" if tail else ""))
 
     def refresh_models_later(self) -> None:
+        agent = self.agent
+        cfg = agent.cfg.copy()
+        base = str(cfg.get("api_base") or "")
+        if base.rstrip("/") != providers.Responses.api_base or cfg.get("gateway") or not plan_signs(cfg):
+            return
+
         def work() -> None:
             try:
                 if session.models_stale() and auth.Store().has_login():
-                    session.refresh_models(auth.Store().access_token(), self.agent.cfg["api_base"])
-                    window = session.context_window(str(self.agent.cfg["model"]))
-                    if window and window != self.agent.cfg.get("context_window"):
-                        self.set_session_config("context_window", window)
+                    session.refresh_models(auth.Store().access_token(), base)
+                    window = session.context_window(str(cfg["model"]))
+                    with agent._session_lock():
+                        if agent is self.agent and agent.cfg == cfg and window and window != cfg.get("context_window"):
+                            persist_session_config(agent, {"context_window": window})
             except Exception:  # noqa: BLE001  (offline or signed out: the built-in table stays in use)
                 pass
         threading.Thread(target=work, name="freehand-models", daemon=True).start()
@@ -2018,11 +2026,7 @@ class Interactive:
 
     # ---- commands --------------------------------------------------------------------------------------------------- #
     def set_session_config(self, key: str, value: Any) -> None:
-        self.agent.cfg[key] = value
-        path = self.dir / "config.json"
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-        cfg[key] = value
-        session._atomic_write_json(path, cfg)
+        persist_session_config(self.agent, {key: value})
 
     def set_config(self, key: str, value: Any) -> None:
         self.set_session_config(key, value)
@@ -2321,7 +2325,9 @@ class Interactive:
         window = cfg.get("context_window")
         used = m["last_context_tokens"]
         cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
-        grid.add_row("Model", f"{cfg['model']} · {cfg.get('reasoning_effort')} · {cfg.get('provider') or 'openai-responses'}")
+        grid.add_row("Model", f"{cfg['model']} · {session.current_effort(cfg)} · {session.model_source(cfg)}")
+        if session.model_speeds(cfg):
+            grid.add_row("Speed", session.current_speed(cfg))
         grid.add_row("Account", plan_text(self.agent))
         grid.add_row("Credentials", " · ".join(self.credentials()) or Text("none: /login", style="warn"))
         grid.add_row("Context", f"{used:,} tokens" + (f" of {window:,} ({100 * used / window:.0f}%)" if window else ""))
@@ -2346,61 +2352,7 @@ class Interactive:
         elif cmd == "/help":
             self.help()
         elif cmd == "/model":
-            if not arg:
-                models = self.models()
-                current = str(self.agent.cfg["model"])
-                if models:
-                    rows = [(m, "current" if m == current else "") for m in models]
-                    pick = self.select("Model", rows, initial=models.index(current) if current in models else 0,
-                                       subtitle="Used for this session and new ones · type a name the list "
-                                                "does not have to use it",
-                                       typed=("Use “{}”", "a name the service did not list"))
-                    # a typed name was asked for as it is: not asked about again
-                    arg = pick if isinstance(pick, str) else models[pick] if pick is not None else ""
-                    if isinstance(pick, str):
-                        self.model_cache.setdefault(
-                            (self.agent.cfg.get("provider"), self.agent.cfg.get("api_base")), []).append(pick)
-                else:
-                    self.say("/model NAME switches to another model.", "dim")
-            elif arg != self.agent.cfg.get("model"):
-                # a typo was taken as is, saved as the default for new sessions, and the next call failed
-                known = self.models()
-                if known and arg not in known:
-                    close = difflib.get_close_matches(arg, known, n=3, cutoff=0.4)
-                    rows = [(m, "") for m in close] + [(f"Use {arg} anyway", "the service did not list it"),
-                                                       ("Keep " + str(self.agent.cfg["model"]), "")]
-                    pick = self.select(f"{arg} is not a model this service lists", rows,
-                                       subtitle="Did you mean one of these?" if close else "")
-                    arg = (close[pick] if pick is not None and pick < len(close)
-                           else arg if pick == len(close) else "")
-            gw = self.agent.cfg.get("gateway")
-            route = session.gateway_route(arg, gw) if arg and gw else None
-            if route and route["provider"] != self.agent.provider.name:
-                had_items = bool(self.agent.items)
-                try:                                     # e.g. GPT -> Claude: the transcript changes format
-                    self.agent.switch_api(arg, **route)
-                except ValueError as exc:
-                    self.say(str(exc), "err")
-                    arg = ""
-                else:
-                    for k, v in route.items():
-                        self.set_session_config(k, v)
-                    if had_items:
-                        self.say(f"Switched to the {providers.FORMAT_NAMES[route['provider']]} API; the transcript "
-                                 "was converted and earlier reasoning left out.", "dim")
-            if arg:
-                effort = self.agent.cfg.get("reasoning_effort")
-                self.set_config("model", arg)
-                for key, value in session.model_changes(self.agent.cfg, arg).items():
-                    self.set_session_config(key, value)
-                self.renderer.server = urlparse_host(self.agent.cfg.get("api_base"))
-                self.set_session_config("context_window", self.agent.cfg["context_window"])
-                offered = session.model_efforts(self.agent.cfg)
-                if self.agent.cfg.get("reasoning_effort") != effort and offered:
-                    self.say(f"Reasoning effort: {effort_label(effort, offered)} → "
-                             f"{effort_label(self.agent.cfg.get('reasoning_effort'), offered)} "
-                             f"({arg} takes {efforts_text(offered)})", "dim")
-            self.say(f"Model: {self.agent.cfg['model']}")
+            self.pick_model(arg)
         elif cmd == "/effort":
             offered = session.model_efforts(self.agent.cfg)
             model = self.agent.cfg.get("model")
@@ -2410,16 +2362,41 @@ class Interactive:
             if arg == "off" or (arg == "on" and offered == ["none", "high"]):    # the names the picker shows
                 arg = "none" if arg == "off" else "high"
             if not arg:
-                current = str(self.agent.cfg.get("reasoning_effort"))
+                current = session.current_effort(self.agent.cfg)
                 pick = self.select("Reasoning effort", [(effort_label(e, offered), "current" if e == current else "")
                                                         for e in offered],
                                    initial=offered.index(current) if current in offered else 0, filterable=False)
                 arg = offered[pick] if pick is not None else ""
             if arg in offered:
-                self.set_config("reasoning_effort", arg)
+                persist_session_config(self.agent, session.effort_changes(self.agent.cfg, arg))
+                session.save_session_setting(self.agent.cfg, "reasoning_effort", arg)
+                if "reasoning_effort" in self.overrides:
+                    self.overrides["reasoning_effort"] = arg
             elif arg:
                 self.say(f"{model} takes the effort {efforts_text(offered)}", "err")
-            self.say(f"Reasoning effort: {effort_label(self.agent.cfg.get('reasoning_effort'), offered)}")
+            self.say(f"Reasoning effort: {effort_label(session.current_effort(self.agent.cfg), offered)}")
+        elif cmd == "/speed":
+            cfg = self.agent.cfg
+            offered = session.model_speeds(cfg)
+            if not offered:
+                self.say(f"The speed of {cfg.get('model')} cannot be set.", "dim")
+                return None
+            if not arg:
+                current = session.current_speed(cfg)
+                pick = self.select("Speed", [(s, "current" if s == current else "") for s in offered],
+                                   initial=offered.index(current) if current in offered else 0, filterable=False)
+                if pick is None:
+                    return None
+                arg = offered[pick]
+            try:
+                changes = session.speed_changes(cfg, arg)
+            except ValueError as exc:
+                self.say(str(exc), "err")
+                return None
+            persist_session_config(self.agent, changes)
+            if "speed" in self.overrides:
+                self.overrides["speed"] = arg
+            self.say(f"Speed: {arg}")
         elif cmd == "/thinking":
             modes = Renderer.THINKING
             if not arg:
@@ -2497,7 +2474,12 @@ class Interactive:
                 grid.add_row(s["name"], s["description"])
             self.renderer.info(grid if found else Text("No skills: `freehand skills` says where they go.", style="dim"))
         elif cmd == "/new":
-            self.open(session.create(self.cwd, interactive=True, overrides={**self.overrides, **self.permissions()}))
+            try:
+                d = session.create(self.cwd, interactive=True, overrides={**self.overrides, **self.permissions()})
+            except ValueError as exc:
+                self.say(str(exc), "err")
+                return None
+            self.open(d)
             self.forget_inputs()
             self.start_over()
             self.say(f"New session {self.dir.name}", "dim")
@@ -2967,6 +2949,85 @@ class Interactive:
                          "dim")
             return
 
+    def pick_model(self, arg: str) -> None:
+        cfg = self.agent.cfg
+        source, current = session.model_source(cfg), cfg.get("model")
+        typed = False
+        try:
+            explicit, _ = session.split_model(arg)
+        except ValueError as exc:
+            self.say(str(exc), "err")
+            return
+        if not arg:
+            primary = self.models()
+            done, groups = self.wait("Listing models by provider", lambda: model_groups(cfg))
+            if not done:
+                return
+            names, rows = [], []
+            for group in [{"source": source, "name": connections.label(cfg), "models": primary}, *groups]:
+                group_source = group["source"]
+                for model in group["models"]:
+                    label = f"{group_source}:{model}"
+                    names.append(label)
+                    rows.append((label, "current" if group_source == source and model == current else group["name"]))
+            if not rows:
+                self.say("Use /model provider:model to enter a model ID.", "dim")
+                return
+            initial = next((i for i, (_, detail) in enumerate(rows) if detail == "current"), 0)
+            pick = self.select("Model", rows, initial=initial, subtitle="Type a name or provider:model to use it",
+                               typed=("Use “{}”", "a name the service did not list"))
+            typed = isinstance(pick, str)
+            arg = pick if typed else names[pick] if pick is not None else ""
+        elif not explicit and arg != current:
+            known = self.models()
+            if known and arg not in known:
+                close = difflib.get_close_matches(arg, known, n=3, cutoff=0.4)
+                rows = [(m, "") for m in close] + [(f"Use {arg} anyway", "the service did not list it"),
+                                                   (f"Keep {current}", "")]
+                pick = self.select(f"{arg} is not a model this service lists", rows,
+                                   subtitle="Did you mean one of these?" if close else "")
+                arg = (close[pick] if pick is not None and pick < len(close)
+                       else arg if pick == len(close) else "")
+        if not arg:
+            return
+        effort, provider, had_items = session.current_effort(cfg), self.agent.provider.name, bool(self.agent.items)
+        try:
+            with self.agent._session_lock():
+                explicit, _ = session.split_model(arg)
+                changes = session.select_model(self.agent, arg)
+                persist_session_config(self.agent, changes)
+        except (ValueError, SessionBusy) as exc:
+            self.say(str(exc), "err")
+            return
+        cfg = self.agent.cfg
+        model, chosen_source = cfg["model"], session.model_source(cfg)
+        session.save_session_setting(cfg, "model", model)
+        if typed and not explicit:
+            self.model_cache.setdefault(models_key(cfg), []).append(model)
+        if chosen_source != source or (explicit and explicit != source):
+            for key in ("provider", "api_base", "api_key_env"):
+                self.overrides.pop(key, None)
+            self.overrides["model"] = f"{chosen_source}:{model}"
+        elif "model" in self.overrides:
+            previous_source, _ = session.split_model(self.overrides["model"])
+            self.overrides["model"] = f"{previous_source}:{model}" if previous_source else model
+        for key in ("reasoning_effort", "speed"):
+            if key in self.overrides and key in changes:
+                if changes[key] is None:
+                    self.overrides.pop(key)
+                else:
+                    self.overrides[key] = changes[key]
+        self.renderer.server = urlparse_host(cfg.get("api_base"))
+        if provider != self.agent.provider.name and had_items:
+            self.say(f"Switched to the {providers.FORMAT_NAMES[self.agent.provider.name]} API. "
+                     "The transcript was converted and earlier reasoning was left out.", "dim")
+        offered = session.model_efforts(cfg)
+        after = session.current_effort(cfg)
+        if after != effort and offered:
+            self.say(f"Reasoning effort: {effort_label(effort, offered)} → "
+                     f"{effort_label(after, offered)} ({model} takes {efforts_text(offered)})", "dim")
+        self.say(f"Model: {model} ({chosen_source})")
+
     def models(self) -> list[str]:
         """The models to pick from. A saved list is served as it is (Settings edits show at once, before the
         per-process cache); otherwise a gateway's list can take seconds: the screen says it is being fetched (and
@@ -2974,7 +3035,7 @@ class Interactive:
         saved = connections.saved_models(self.agent.cfg)
         if saved is not None:
             return list(saved)
-        key = (self.agent.cfg.get("provider"), self.agent.cfg.get("api_base"))
+        key = models_key(self.agent.cfg)
         if self.model_cache.get(key):
             return self.model_cache[key]
         if models_key(self.agent.cfg) in _models_seen:           # fetched at the start, in the background
@@ -3049,12 +3110,105 @@ def efforts_text(offered: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
+def persist_session_config(agent: Agent, changes: dict[str, Any]) -> None:
+    path = agent.h / "config.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    session._atomic_write_json(path, {**cfg, **changes})
+    agent.cfg.update(changes)
+
+
+def session_option_changes(cfg: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    changes = {}
+    if "reasoning_effort" in overrides:
+        offered = session.model_efforts(cfg)
+        effort, model = overrides["reasoning_effort"], cfg.get("model")
+        if effort not in offered:
+            raise ValueError(f"{model} takes the reasoning effort {', '.join(offered)}." if offered else
+                             f"The reasoning effort of {model} cannot be set.")
+        changes.update(session.effort_changes(cfg, effort))
+    if "speed" in overrides:
+        changes.update(session.speed_changes({**cfg, **changes}, overrides["speed"]))
+    return changes
+
+
+def apply_resume_options(agent: Agent, overrides: dict[str, Any]) -> None:
+    if not overrides:
+        return
+    model = overrides.get("model")
+    with agent._session_lock():
+        candidate = session.model_config(agent.cfg, model) if model else agent.cfg
+        changes = session_option_changes(candidate, overrides)
+        previous = models_scope(agent.cfg)
+        if model:
+            changes = {**session.select_model(agent, model), **changes}
+        if previous != models_scope(agent.cfg):
+            # The next resume must open the converted transcript with its new protocol.
+            persist_session_config(agent, changes)
+        else:
+            agent.cfg.update(changes)
+
+
 def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
     """A model list for the browser (the connection's saved list when it has one), with the reasoning efforts each
     listed model takes at this service."""
     models = offered_models(cfg)
+    names = models or ([cfg["model"]] if cfg.get("model") else [])
     return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg),
-            "efforts": {name: session.model_efforts(cfg, name) for name in models if isinstance(name, str)}}
+            "source": session.model_source(cfg), "speed": session.current_speed(cfg),
+            "reasoning_effort": session.current_effort(cfg),
+            "efforts": {name: session.model_efforts(cfg, name) for name in names},
+            "speeds": {name: session.model_speeds(cfg, name) for name in names}}
+
+
+def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Local source identities for the picker. Each catalog can be fetched independently."""
+    settings = session.load_settings()
+    current = session.model_source(cfg)
+    profiles = settings.get("connections") or {}
+    seen = [connections.identity(cfg)]
+    sources = [{"source": current, "name": (profiles.get(cfg.get("connection_id")) or {}).get("name") or current}]
+    for cid, profile in profiles.items():
+        source = f"connection/{cid}"
+        if source == current:
+            continue
+        try:
+            target = session.source_config(cfg, source)
+        except ValueError:
+            continue
+        ready = target["provider"] == providers.CHAT or connections.credential(target)["ready"]
+        sources.append({"source": source, "name": profile["name"], "ready": ready})
+        seen.append(connections.identity(target))
+    for source in dict.fromkeys((*providers.PROVIDERS, *session.SERVICES)):
+        if source == current:
+            continue
+        try:
+            target = session.source_config(cfg, source)
+        except ValueError:
+            continue
+        identity = connections.identity(target)
+        if identity in seen or session.credentials_problem(target):
+            continue
+        if target["provider"] not in (providers.DEVIN, providers.DEVIN_ACP):
+            if not connections.credential(target)["ready"]:
+                continue
+            # Auto and API-key mode share one catalog when the ChatGPT sign-in is absent.
+            if source == "openai" and not auth.Store().has_login():
+                continue
+        seen.append(identity)
+        sources.append({"source": source, "name": source})
+    return sources
+
+
+def model_groups(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    groups = []
+    for descriptor in model_sources(cfg)[1:]:
+        try:
+            target = session.source_config(cfg, descriptor["source"])
+            groups.append({**descriptor, **models_reply(target)})
+        except Exception as exc:  # noqa: BLE001  (one provider must not hide another's list)
+            _, message = connections.discovery_error(exc)
+            groups.append({**descriptor, "models": [], "error": message})
+    return groups
 
 
 def models_now(cfg: dict[str, Any]) -> list[str]:
@@ -3118,7 +3272,8 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
         return [m["slug"] for m in session.refresh_models("", "", provider, timeout=30)]
     if provider == providers.DEVIN:
         from freehand.runtime import devinconnect
-        key = key or devinconnect.load_api_key()
+        own = providers.get(provider).api_base
+        key = key or (devinconnect.load_api_key() if str(cfg.get("api_base") or own).rstrip("/") == own else None)
         if not key:
             raise connections.DiscoveryGuidance("No Devin credential: run `devin auth login`, set DEVIN_API_KEY, "
                                                 "or use `freehand login devin`.")
@@ -3282,8 +3437,11 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
             status, summary = str(agent.meta["status"]), agent.meta.get("finish_summary")
         else:
             agent.start()
-            agent.cfg.update(overrides or {})
-            problem = session.credentials_problem(agent.cfg)
+            try:
+                apply_resume_options(agent, overrides or {})
+                problem = session.credentials_problem(agent.cfg)
+            except (ValueError, SessionBusy) as exc:
+                problem = str(exc)
             if problem:
                 console.print(Text(problem))
                 if json_out is not None:

@@ -1,15 +1,18 @@
 """ACP (Agent Client Protocol) client for the Devin CLI, stdlib-only.
 
-Speaks JSON-RPC over stdio to `devin acp --agent-type summarizer`: the one Devin agent type that has no tools,
-so the model cannot act on the machine by itself. Each prompt runs in a fresh ACP session, which keeps the
-caller free to rewrite history between calls (Freehand edits its own transcript; nothing is cached client-side).
+Speaks JSON-RPC over stdio to `devin acp`. A private workspace and config keep Devin's own tools,
+project hooks and local permissions separate from Freehand. Each prompt runs in a fresh ACP session,
+so Freehand can edit its transcript between calls.
 """
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -33,10 +36,25 @@ class DevinACPClient:
         argv = [binary, "acp", "--process-model", "in-process"]
         if model:
             argv += ["--model", model]
+        self.workspace = tempfile.TemporaryDirectory(prefix="freehand-devin-")
+        root = Path(self.workspace.name)
+        config = root / "config" / "devin"
+        workdir = root / "workspace"
+        self.cwd = str(workdir)
+        env = {**os.environ, "APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME": str(config.parent)}
         try:
+            config.mkdir(parents=True)
+            workdir.mkdir()
+            (config / "config.json").write_text(json.dumps({
+                "permissions": {"deny": ["read", "write", "edit", "grep", "glob", "exec", "fetch", "mcp__*"]},
+                "subagents_enabled": False,
+                "read_config_from": dict.fromkeys(("agents_standard", "cursor", "windsurf", "claude",
+                                                   "copilot", "codex", "kiro", "opencode", "zed", "cloud"), False),
+            }), encoding="utf-8")
             self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.DEVNULL)
+                                         stderr=subprocess.DEVNULL, cwd=workdir, env=env)
         except OSError as exc:
+            self.workspace.cleanup()
             raise ACPError(f"could not start devin acp: {exc}") from None
         self.timeout = timeout
         self.next_id = 0
@@ -45,7 +63,15 @@ class DevinACPClient:
         # reader whenever one flush carries several lines, so buffering must happen exactly once, here.
         self.reader = threading.Thread(target=self._pump, name="devin-acp-reader", daemon=True)
         self.reader.start()
-        self._request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=60)
+        try:
+            init = self._request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=60)
+            if init.get("protocolVersion") != 1:
+                raise ACPError("Devin CLI does not support ACP protocol version 1")
+            capabilities = (init.get("agentCapabilities") or {}).get("sessionCapabilities") or {}
+            self.can_delete = capabilities.get("delete") is not None
+        except BaseException:
+            self.close()
+            raise
 
     # ---- JSON-RPC plumbing ----
 
@@ -54,7 +80,7 @@ class DevinACPClient:
         try:
             self.proc.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
             self.proc.stdin.flush()
-        except (BrokenPipeError, OSError) as exc:
+        except (OSError, ValueError) as exc:
             raise ACPError(f"devin acp process is not writable: {exc}") from None
 
     def _pump(self) -> None:
@@ -82,7 +108,9 @@ class DevinACPClient:
                 self.lines.put(None)                      # keep the sentinel visible to later readers
                 raise ACPError(f"devin acp exited with code {self.proc.poll()}")
             try:
-                return json.loads(line)
+                message = json.loads(line)
+                if isinstance(message, dict):
+                    return message
             except ValueError:
                 continue                                  # tolerate noise on stdout rather than desynchronizing
 
@@ -97,10 +125,15 @@ class DevinACPClient:
             if message is None:
                 raise ACPError(f"timed out waiting for {method} ({timeout or self.timeout:.0f}s)")
             if "method" in message and "id" in message:
-                # a server->client request: permission to run one of Devin's own tools. Always rejected:
-                # the model must ask the harness (in text) instead of acting by itself.
-                self._send({"jsonrpc": "2.0", "id": message["id"],
-                            "result": {"outcome": {"outcome": "rejected"}}})
+                reply = {"jsonrpc": "2.0", "id": message["id"]}
+                if message["method"] == "session/request_permission":
+                    options = (message.get("params") or {}).get("options") or []
+                    reject = next((o["optionId"] for o in options if o.get("kind") == "reject_once"), None)
+                    outcome = {"outcome": "selected", "optionId": reject} if reject else {"outcome": "cancelled"}
+                    reply["result"] = {"outcome": outcome}
+                else:
+                    reply["error"] = {"code": -32601, "message": "Method not found"}
+                self._send(reply)
                 continue
             if message.get("id") == want:
                 if "error" in message:
@@ -113,17 +146,30 @@ class DevinACPClient:
 
     # ---- sessions ----
 
-    def new_session(self, cwd: str) -> str:
-        result = self._request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
+    def new_session(self, effort: str | None = None, speed: str | None = None, models: tuple[str, ...] = ()) -> str:
+        result = self._request("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=60)
         session_id = result.get("sessionId")
         if not session_id:
             raise ACPError("session/new returned no sessionId")
         try:
-            # smart mode, not ask: ask mode's read-only framing makes the model refuse to emit tool_call
-            # blocks at all, while here permission requests for its own tools are still always rejected.
-            self._request("session/set_mode", {"sessionId": session_id, "modeId": "smart"}, timeout=15)
+            self._request("session/set_mode", {"sessionId": session_id, "modeId": "ask"}, timeout=15)
+            current_model = next((o.get("currentValue") for o in result.get("configOptions") or []
+                                  if o.get("id") == "model"), None)
+            if models and current_model and current_model not in models:
+                raise ACPError(f"Devin selected an unexpected model: {current_model}")
+            for name, value in (("thought_level", effort), ("speed", speed)):
+                if value is None:
+                    continue
+                current = next((o.get("currentValue") for o in result.get("configOptions") or [] if o["id"] == name),
+                               None)
+                if current != value:
+                    result = self._request("session/set_config_option",
+                                           {"sessionId": session_id, "configId": name, "value": value}, timeout=15)
+                    if not any(o["id"] == name and o["currentValue"] == value for o in result.get("configOptions", [])):
+                        raise ACPError(f"Devin did not apply {name}={value}")
         except ACPError:
-            pass
+            self.delete_session(session_id)
+            raise
         return str(session_id)
 
     def prompt(self, session_id: str, text: str, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
@@ -132,7 +178,10 @@ class DevinACPClient:
         thoughts: list[str] = []
 
         def notify(message: dict[str, Any]) -> None:
-            update = (message.get("params") or {}).get("update") or {}
+            params = message.get("params") or {}
+            if message["method"] != "session/update" or params.get("sessionId") != session_id:
+                return
+            update = params.get("update") or {}
             kind = update.get("sessionUpdate")
             if kind == "agent_message_chunk":
                 piece = str((update.get("content") or {}).get("text") or "")
@@ -157,6 +206,8 @@ class DevinACPClient:
                           "cache_create": int(usage.get("cachedWriteTokens") or 0)}}
 
     def delete_session(self, session_id: str) -> None:
+        if not self.can_delete or self.proc.poll() is not None:
+            return
         try:
             self._request("session/delete", {"sessionId": session_id}, timeout=10)
         except ACPError:
@@ -169,6 +220,11 @@ class DevinACPClient:
                 self.proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        if self.proc.poll() is not None:
+            self.reader.join(timeout=1)
+            self.proc.stdin.close()
+            self.proc.stdout.close()
+            self.workspace.cleanup()
 
     def __del__(self) -> None:
         try:

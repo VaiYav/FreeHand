@@ -2619,10 +2619,7 @@ function drawTitle() {
   document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · Freehand` : "Freehand");
 }
 
-// The model and the effort of this session. Before there is one: those a session started here would get, or those
-// chosen for it (kept here, and set once the first message makes the session).
-// A model's name as people say it: "claude-opus-5-5" is Claude Opus 5.5, a gateway's prefix ("acme-dev-anthropic-")
-// and a date suffix dropped. The full name stays in the chip's tooltip and in the picker.
+// Human-readable model names in service settings and usage summaries.
 function modelLabel(id) {
   let name = String(id || "").split("/").pop();
   if (/^o\d/i.test(name)) return name;                                   // o3, o4-mini: their own spelling
@@ -2689,14 +2686,6 @@ function modelLogo(name, redraw) {
   return logo;
 }
 
-function modelName(name, text) {
-  const span = el("span", "name");
-  const logo = name ? modelLogo(name, () => { if (span.isConnected) span.prepend(modelLogo(name) || ""); }) : null;
-  if (logo) span.append(logo);
-  span.append(text);
-  return span;
-}
-
 // The service beside Settings. Where it reports what is left of a plan (/api/workbench/limits), a ring shows its
 // shortest limit and hovering lists them all; a service that reports nothing is a name only.
 const serviceLimits = { name: null, item: null, at: 0, asking: false, drawn: "" };
@@ -2761,29 +2750,17 @@ function drawModel() {
   // what was chosen while the model works shows as what the next message gets
   const next = (view.state ? view.state.pending : view.next) || {};
   const ready = view.state || view.overview?.ready || view.next?.source;
-  const model = ready ? modelNow() || "" : "", effort = effortNow(), speed = speedNow();
+  const model = ready ? modelFamilyNow() || "" : "";
   const source = sourceNow();
+  const label = model ? qualifiedModelLabel(model, providerNow()) : "Models";
   const timing = view.state ? "Set when the model is done, for your next message"
     : "For the session your message starts";
-  chip.replaceChildren(modelName(model, model ? routedModelLabel(model, source) : "Models"));
-  chip.title = [model, source, next.model ? timing : "Models",
-    view.state?.account].filter(Boolean).join("\n");             // which key and endpoint: asked, not always said
-  chip.append(icon("down"));
-  const efforts = model ? effortsFor(model) : [], speeds = model ? speedsFor(model) : [];
-  $("effort").hidden = !efforts.length;
-  $("effort").title = next.reasoning_effort ? timing : "Reasoning effort";
-  $("effort-value").textContent = effort && efforts.includes(effort) ? effortName(effort, efforts) : "";
-  $("speed").hidden = !model || (speeds.length < 2 && speed === "standard");
-  $("speed").disabled = speeds.length < 2;
-  $("speed").title = next.speed ? timing : "Speed";
-  $("speed-value").textContent = cap(speed);
-  if (view.menuFrom?.classList.contains("model-option") && (view.menuFrom.hidden || view.menuFrom.disabled)) {
-    closeMenus();
-    input.focus();
-  }
+  chip.replaceChildren(el("span", "name", label), icon("down"));
+  chip.title = [label, next.model ? timing : "", view.state?.account].filter(Boolean).join("\n");
   // whose plan or key the open conversation uses (or a new one would), beside Settings where it is changed
   drawService((!view.session && view.next?.source ? sourceName(source) : from.service) || "");
   chip.hidden = !model && !view.overview?.model_sources?.some((group) => group.ready !== false);
+  warmDraftFamily();
 }
 
 function hint() {
@@ -2816,6 +2793,7 @@ async function loadOverview(cwd, current = () => true) {
   view.overview = data;
   if ((view.next?.model || view.next?.speed) && !view.next.source && view.next.models_scope !== data.models_scope) {
     delete view.next.model;                          // a draft's model belongs to the connection it was picked on
+    delete view.next.model_family;
     delete view.next.models_scope;
     delete view.next.speed;
     delete view.next.modelSpeed;
@@ -4377,8 +4355,12 @@ function help() {
 // does not start a session (nor ask whether the folder is trusted).
 const pickerBase = () => view.state || view.overview;
 const pickerSources = () => view.overview?.model_sources || [];
-const sourceName = (source) => pickerSources().find((group) => group.source === source)?.name || source;
-const routedModelLabel = (model, source) => source ? `${sourceName(source)}: ${modelLabel(model)}` : modelLabel(model);
+const sourceInfo = (source) => pickerSources().find((group) => group.source === source);
+const sourceName = (source) => sourceInfo(source)?.name || source;
+const sourceProvider = (source) => (pickerBase()?.source === source && pickerBase()?.provider_id)
+  || sourceInfo(source)?.provider_id || source;
+const qualifiedModelLabel = (model, provider) => provider ? `${provider}:${model}` : model;
+const canonicalModel = (model, families) => typeof families?.[model] === "string" ? families[model] : model;
 const qualified = (value) => {
   const colon = value?.indexOf(":") ?? -1;
   const source = colon > 0 && value.slice(0, colon);
@@ -4406,6 +4388,7 @@ function syncModels() {
   view.modelEfforts = null;
   view.modelSpeeds = null;
   view.modelVariants = null;
+  view.modelFamilies = null;
   view.modelsError = null;
   view.modelsLoading = null;
   if (document.querySelector(".pop.models, .pop.efforts, .pop.speeds")) closeMenus();
@@ -4429,7 +4412,9 @@ function prefetchModels() {
       view.modelEfforts = got.efforts || {};
       view.modelSpeeds = got.speeds || {};
       view.modelVariants = got.variants || {};
+      view.modelFamilies = got.model_families || {};
       view.modelsError = null;
+      rememberDraftFamily(got.source || pickerBase()?.source, view.modelFamilies);
       drawModel();
     })
     .catch((err) => { if (current() && !view.models) view.modelsError = err.message; })
@@ -4442,6 +4427,39 @@ const modelNow = () => (view.state ? qualified(view.state.pending?.model).model 
   : view.next?.model || view.overview?.model);
 const sourceNow = () => (view.state ? qualified(view.state.pending?.model).source || view.state.source
   : view.next?.source || view.overview?.source);
+const providerNow = () => view.state?.pending_options?.provider_id || sourceProvider(sourceNow());
+const modelFamilyNow = () => {
+  const model = modelNow();
+  if (view.state) return (view.state.pending?.model ? view.state.pending_options?.model_family
+    : view.state.model_family) || model;
+  if (!view.next?.model || (model === view.overview?.model && sourceNow() === view.overview?.source)) {
+    return view.overview?.model_family || model;
+  }
+  return view.next.model_family || model;
+};
+
+function rememberDraftFamily(source, families) {
+  if (view.session || source !== sourceNow() || !view.next?.model) return false;
+  const family = canonicalModel(view.next.model, families);
+  if (family !== view.next.model && family !== view.next.model_family) {
+    view.next.model_family = family;
+    keep("next", view.next);
+    return true;
+  }
+  return false;
+}
+
+let checkedDraftFamily;
+function warmDraftFamily() {
+  const draft = view.next, source = draft?.source;
+  // Old drafts can name a variant on a source outside the default catalog.
+  if (view.session || !source || source === view.overview?.source || !draft.variant || draft.model_family
+      || draft === checkedDraftFamily || !["devin", "devin-acp"].includes(sourceInfo(source)?.provider_id)) return;
+  checkedDraftFamily = draft;
+  fetchSourceModels(source).then((catalog) => {
+    if (view.next === draft && rememberDraftFamily(source, catalog.model_families)) drawModel();
+  }).catch(() => {});                               // an unavailable catalog does not change the stored choice
+}
 
 // Recent and favorite models are kept per connection: one model ID on two services is two different choices.
 // The lists kept before, one for every connection, are what a connection shows until its own list is first
@@ -4477,23 +4495,26 @@ const chooseModel = guard(async (choice, data = {}) => {
   const { model: picked, source } = qualified(choice);
   const before = effortNow();
   const storage = sourceStorageKey(source) || mainStorageKey();
-  const label = source ? `${sourceName(source)}:${picked}` : picked;
+  const chosenSource = source || pickerBase()?.source;
+  const family = canonicalModel(picked, source ? data.model_families : view.modelFamilies);
+  const label = qualifiedModelLabel(family, data.provider_id || sourceProvider(chosenSource));
   if (!view.session) {
+    if (view.next?.model && family === modelFamilyNow() && chosenSource === sourceNow()) return;
     const speed = view.next?.speed;
-    const variant = source ? data.variants?.[picked]
-      : view.modelVariants?.[picked] || (view.overview?.model === picked ? view.overview.variants : null);
-    view.next = { ...(view.next || {}), model: picked, source, variant,
-      efforts: data.efforts?.[picked], speeds: data.speeds?.[picked],
-      modelSpeed: variant?.speed || (source ? (data.current === picked ? data.speed : "standard")
-        : (view.overview?.model === picked ? view.overview.speed : "standard")) };
-    if (variant) delete view.next.speed;              // the model ID already picks one effort/speed combination
+    const variant = source ? data.variants?.[family]
+      : view.modelVariants?.[family] || (view.overview?.model_family === family ? view.overview.variants : null);
+    view.next = { ...(view.next || {}), model: picked, model_family: family, source, variant,
+      efforts: data.efforts?.[family], speeds: data.speeds?.[family],
+      modelSpeed: variant?.speed || (source ? (data.current === family ? data.speed : "standard")
+        : (view.overview?.model_family === family ? view.overview.speed : "standard")) };
+    if (variant) delete view.next.speed;
     const offered = effortsFor(picked, source || view.overview?.source);
     if (offered.length) view.next.reasoning_effort = fitEffort(variant?.effort || before, offered);
     else delete view.next.reasoning_effort;
     if (!variant && speed && !speedsFor(picked, source || view.overview?.source).includes(speed)) delete view.next.speed;
     chooseNext("model", picked);
     toast(`model: ${label}, for this new session${effortChange(before, picked)}`);
-  } else if (picked !== modelNow() || (source || view.state.source) !== sourceNow() || view.state.pending?.model) {
+  } else if (family !== modelFamilyNow() || chosenSource !== sourceNow() || view.state.pending?.model) {
     const id = view.session;
     const got = await api(at("config"), { key: "model", value: choice });
     if (view.session !== id) return;
@@ -4501,7 +4522,7 @@ const chooseModel = guard(async (choice, data = {}) => {
     toast((view.state.busy ? `model: ${label}, from your next message` : `model: ${label}`)
       + (view.state.busy ? "" : effortChange(before, picked)));
   }
-  rememberModel(picked, storage);
+  rememberModel(family, storage);
 });
 const setModelOption = guard(async (key, value) => {
   if (!view.session) chooseNext(key, value);
@@ -4521,10 +4542,10 @@ const speedNow = () => (view.state ? view.state.pending_options?.speed ?? view.s
 const draftVariant = () => {
   if (view.state) return null;
   if (view.next?.model) return view.next.variant;
-  return view.overview?.variants || view.modelVariants?.[view.overview?.model];
+  return view.overview?.variants || view.modelVariants?.[modelFamilyNow()];
 };
 const currentVariant = () => view.state
-  ? view.state.variants || (!view.state.pending?.model && view.modelVariants?.[view.state.model])
+  ? view.state.variants || (!view.state.pending?.model && view.modelVariants?.[modelFamilyNow()])
   : draftVariant();
 // The efforts a model takes at this service. The server lists them for the open session's model, the default one
 // and every listed model; any other name (typed, or behind a gateway) is offered every level but "none".
@@ -4593,10 +4614,17 @@ function pickModel() {
   const groupOrder = pickerSources().filter((group) => group.source !== mainSource)
     .map((group) => ({ ...group, id: sourceStorageKey(group.source) }));
   const groupData = new Map();                        // connection id -> what its group shows, once it answered
+  const providerFor = (connection) => connection
+    ? groupData.get(connection.id)?.provider_id || connection.provider_id || sourceProvider(connection.source)
+    : sourceProvider(mainSource);
+  const familyFor = (name, connection) => canonicalModel(name, connection
+    ? groupData.get(connection.id)?.model_families : view.modelFamilies);
+  const historyFor = (kind, connection) => modelList(kind, connection?.id ?? mainStorageKey())
+    .map((name) => familyFor(name, connection));
   // a star on each model, as bookmarks have it: on the row under the pointer, and kept in sight once starred.
   // From the keyboard, Mod-D stars the highlighted one.
   // Each connection has its own stars: a group row's are that connection's, the list above the one it runs on.
-  const starredOn = (connection) => new Set(modelList("favorites", connection?.id ?? mainStorageKey()));
+  const starredOn = (connection) => new Set(historyFor("favorites", connection));
   const toggleFavorite = (name, connection = null) => {
     const id = connection?.id ?? mainStorageKey(), favorites = starredOn(connection);
     if (favorites.has(name)) favorites.delete(name); else favorites.add(name);
@@ -4610,7 +4638,7 @@ function pickModel() {
   // A connection's models with its favorites first, then the ones it used last, then the rest in listed order.
   const ordered = (connection, available) => {
     const favorites = [...starredOn(connection)].filter((name) => available.has(name));
-    const recent = modelList("recent", connection?.id ?? mainStorageKey()).filter((name) => available.has(name));
+    const recent = historyFor("recent", connection).filter((name) => available.has(name));
     return [...new Set([...favorites, ...recent, ...available])];
   };
   const mark = () => {
@@ -4627,7 +4655,7 @@ function pickModel() {
     ? chooseModel(`${connection.source}:${name}`, groupData.get(connection.id)) : chooseModel(name);
   const modelRow = (name, listed, connection, index) => {
     const source = connection?.source ?? mainSource;
-    const current = name === modelNow() && source === sourceNow();
+    const current = name === modelFamilyNow() && source === sourceNow();
     const button = el("button", current ? "current" : "");
     button.id = `model-option-${index}`;
     button.type = "button";
@@ -4636,10 +4664,8 @@ function pickModel() {
     button.setAttribute("aria-selected", String(current));
     if (connection) button.dataset.connection = connection.id;
     if (source) button.dataset.source = source;
-    button.append(listed ? modelName(name, routedModelLabel(name, source)) : el("span", "name", `Use “${name}”`));
-    if (current) button.append(icon("check"));        // by the name, so the sources stay in one column
-    const publisher = listed ? modelSource(name) : "";
-    if (publisher) button.append(el("span", "source", publisher));
+    button.append(el("span", "name", qualifiedModelLabel(name, providerFor(connection))));
+    if (current) button.append(icon("check"));
     button.title = name;
     if (listed) {                                     // a name only typed is not one to keep
       const starred = starredOn(connection).has(name);
@@ -4659,23 +4685,26 @@ function pickModel() {
     return button;
   };
   const draw = () => {
-    const typed = search.value.trim(), q = typed.toLowerCase(), now = modelNow();
-    // The highlighted row's identity (name and connection) survives a redraw with the same query, so a late
-    // group answer cannot move it. On the first draw and whenever the query changed the initial rule runs: an
-    // exact id a group lists first (over the default list's first match), otherwise the first match of the
-    // query, otherwise the default connection's current model.
+    const typed = search.value.trim(), q = typed.toLowerCase(), now = modelFamilyNow();
     const queryChanged = lastQuery !== q;
     const prev = !queryChanged && at >= 0 && at < shown.length ? shown[at] : null;
-    const qualifiedNames = (name, source) => [name, `${source}:${name}`, `${sourceName(source)}:${name}`,
-      routedModelLabel(name, source)];
-    const matches = (name, source = mainSource) => !q || [...qualifiedNames(name, source), modelLabel(name)]
-      .some((value) => value.toLowerCase().includes(q));
+    const colon = typed.indexOf(":");
+    const prefix = colon > 0 ? q.slice(0, colon).trim() : "";
+    const routes = prefix ? [null, ...groupOrder].filter((connection) => {
+      const source = connection?.source ?? mainSource;
+      const alias = source?.startsWith("connection/") ? sourceName(source) : "";
+      return [providerFor(connection), source, alias].some((value) => value?.toLowerCase() === prefix);
+    }) : [];
+    const term = routes.length ? typed.slice(colon + 1).trim() : typed;
+    const matches = (name, connection) => (!routes.length || routes.includes(connection))
+      && (name.toLowerCase().includes(familyFor(term, connection).toLowerCase())
+        || (!routes.length && qualifiedModelLabel(name, providerFor(connection)).toLowerCase().includes(q)));
     list.replaceChildren();
     const available = new Set(view.models || []);
     // Where discovery is unavailable, the configured model and explicitly typed names still work, not global history.
     if (view.models && !view.models.length && now && sourceNow() === mainSource) available.add(now);
     const favorites = starredOn(null);
-    const recent = modelList("recent", mainStorageKey()).filter((name) => available.has(name));
+    const recent = historyFor("recent", null).filter((name) => available.has(name));
     // With other connections' groups below, this list is one more group: named for its connection and ordered
     // like the others, as Favorites/Recent/All models headings would read as every connection's.
     const grouped = !view.session && groupOrder.length > 0;
@@ -4685,15 +4714,26 @@ function pickModel() {
       list.append(heading);
     }
     if (!view.models) list.append(el("p", "empty", view.modelsError || "Loading models…"));
-    shown = ordered(null, available).filter((name) => matches(name)).map((name) => ({ name, connection: null }));
-    if (typed && !shown.length) shown.push({ name: typed, connection: null });
-    // A deliberate custom ID, never an advertised service model, still applies to the default connection.
+    const groupMatches = new Map(groupOrder.map((connection) => {
+      const data = groupData.get(connection.id);
+      if (data.state !== "ready") return [connection, []];
+      const listed = new Set(data.models);
+      if (!listed.size && data.current) listed.add(data.current);
+      return [connection, ordered(connection, listed).filter((name) => matches(name, connection))];
+    }));
+    shown = ordered(null, available).filter((name) => matches(name, null))
+      .map((name) => ({ name, connection: null, listed: true }));
+    if (term && !shown.length && ![...groupMatches.values()].some((names) => names.length)) {
+      const connection = routes.length === 1 ? routes[0] : null;
+      if (routes.length <= 1 || routes.includes(null)) shown.push({
+        name: familyFor(term, connection), connection, listed: false,
+      });
+    }
     let section = "";
-    shown.forEach((row, i) => {
-      const name = row.name, listed = available.has(name);
+    shown.forEach(({ name, listed, connection }, i) => {
       const group = listed && favorites.has(name) ? "Favorites" : recent.includes(name) ? "Recent" : "All models";
       if (!grouped && group !== section) { list.append(el("h3", "model-heading", group)); section = group; }
-      list.append(modelRow(name, listed, null, i));
+      list.append(modelRow(name, listed, connection, i));
     });
     if (view.models && !view.models.length && !typed) {
       list.append(el("p", "empty", "This service does not list its models. Type a model's name to use it."));
@@ -4717,12 +4757,10 @@ function pickModel() {
       } else if (data.state === "error") {
         group.append(el("p", "empty", data.message));   // the server's message, not a silent disappearance
       } else {
-        const listed = new Set(data.models);
-        if (!listed.size && data.current) listed.add(data.current);
-        group.append(...ordered(connection, listed).filter((name) => matches(name, connection.source)).map((name) => {
+        group.append(...groupMatches.get(connection).map((name) => {
           const index = shown.length;
-          shown.push({ name, connection });
-          return modelRow(name, listed.has(name), connection, index);
+          shown.push({ name, connection, listed: true });
+          return modelRow(name, true, connection, index);
         }));
         if (!data.models.length && !q) group.append(el("p", "empty", "This connection lists no models."));
       }
@@ -4736,22 +4774,11 @@ function pickModel() {
     // The highlight is the row it was on (name and connection) across same-query redraws. Otherwise — the query
     // changed, the row is gone, or nothing was highlighted yet — the initial rule: a namesake in another
     // connection's group is never what Enter picks right after opening the panel.
-    const listed = (row) => row.connection || available.has(row.name);
-    const provider = q.includes(":") ? q.split(":", 1)[0].trim() : "";
-    const fromProvider = (source) => source?.toLowerCase() === provider
-      || sourceName(source)?.toLowerCase() === provider;
-    const qualifiedQuery = provider && [mainSource, ...groupOrder.map((group) => group.source)].some(fromProvider);
-    const listedMatch = (row) => listed(row) && (!qualifiedQuery || fromProvider(row.connection?.source ?? mainSource));
-    const firstListed = qualifiedQuery ? shown.findIndex(listedMatch) : -1;
-    at = prev && (firstListed < 0 || listedMatch(prev))
-      ? shown.findIndex((row) => row.name === prev.name && row.connection === prev.connection) : -1;
+    at = prev ? shown.findIndex((row) => row.name === prev.name && row.connection === prev.connection) : -1;
     if (at < 0) {
-      // An exact id the default connection lists keeps main's behaviour (Enter picks it there); only without
-      // one does an exact id another connection lists win — still over "Use “id”" and prefix matches.
-      const exact = q ? shown.findIndex((row) => listedMatch(row)
-        && qualifiedNames(row.name, row.connection?.source ?? mainSource).some((id) => id.toLowerCase() === q)) : -1;
+      const exact = q ? shown.findIndex(({ name, connection, listed }) =>
+        listed && name.toLowerCase() === familyFor(term, connection).toLowerCase()) : -1;
       if (exact >= 0) at = exact;
-      else if (firstListed >= 0) at = firstListed;
       else {
         const first = shown.findIndex((row) => !row.connection);
         const selected = shown.findIndex(({ name, connection }) =>
@@ -4823,6 +4850,7 @@ function pickModel() {
     fetchSourceModels(connection.source).then((got) => {
       if (!current()) return;
       groupData.set(connection.id, { ...got, state: "ready", models: got.models || [], seq: seq++ });
+      if (rememberDraftFamily(connection.source, got.model_families)) drawModel();
       draw();
     }).catch((err) => {
       if (!current()) return;
@@ -4832,9 +4860,10 @@ function pickModel() {
   }
 }
 
-function pickModelOption(anchor, name, options, selected, label, set) {
+function pickModelOption(cls, name, options, selected, label, set) {
   const rows = options.map((option) => [el("span", "menu-label", label(option, options)), () => set(option)]);
-  const pop = popMenu(anchor, [name, ...rows], `${anchor.id}s`);
+  closeMenus();
+  const pop = popMenu(input, [name, ...rows], cls);
   if (!pop) return;
   pop.setAttribute("aria-label", name);
   pop.querySelectorAll("button").forEach((button, i) => {
@@ -4847,14 +4876,14 @@ function pickModelOption(anchor, name, options, selected, label, set) {
 
 function pickEffort() {
   const offered = effortsFor(modelNow());
-  if ($("effort").hidden) { toast("The selected model sets its reasoning effort"); return; }
-  pickModelOption($("effort"), "Reasoning effort", offered, effortNow(), effortName, setEffort);
+  if (!offered.length) { toast("The selected model sets its reasoning effort"); return; }
+  pickModelOption("efforts", "Reasoning effort", offered, effortNow(), effortName, setEffort);
 }
 
 function pickSpeed() {
   const offered = speedsFor(modelNow());
-  if ($("speed").hidden || $("speed").disabled) { toast("The selected model sets its speed"); return; }
-  pickModelOption($("speed"), "Speed", offered, speedNow(), cap, (speed) => setModelOption("speed", speed));
+  if (offered.length < 2) { toast("The selected model sets its speed"); return; }
+  pickModelOption("speeds", "Speed", offered, speedNow(), cap, (speed) => setModelOption("speed", speed));
 }
 
 // ---- the drawer: changes, context ---------------------------------------------------------------------------------
@@ -5972,7 +6001,9 @@ input.addEventListener("paste", (event) => {
   const files = [...(event.clipboardData?.files || [])];
   if (files.length) { event.preventDefault(); attach(files); }
 });
-input.addEventListener("blur", () => setTimeout(hidePopup, 150));
+input.addEventListener("blur", () => setTimeout(() => {
+  if (document.activeElement !== input) hidePopup();
+}, 150));
 $("attach").addEventListener("click", () => $("file").click());
 $("file").addEventListener("change", (event) => { attach([...event.target.files]); event.target.value = ""; });
 // Files dropped anywhere on the window attach to the message (the input lights up while they are over it).
@@ -6070,9 +6101,6 @@ for (const kind of ["mouseenter", "focus"]) {
   $("service").addEventListener(kind, () => drawService(serviceLimits.name || "", true));
 }
 $("model").addEventListener("click", pickModel);
-$("effort").addEventListener("click", pickEffort);
-$("speed").addEventListener("click", pickSpeed);
-for (const id of ["effort", "speed"]) $(id).append(icon("down"));
 $("drawer-close").addEventListener("click", closeDrawer);
 $("latest").addEventListener("click", () => {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) { toBottom(); return; }

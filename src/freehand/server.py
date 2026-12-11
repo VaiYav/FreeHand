@@ -458,6 +458,7 @@ class Hub:
                 "cwd": str(cwd) if cwd else None, "no_project": no_project,
                 "home": str(Path.home()), "sessions": rows,
                 "model": fresh.get("model"), "reasoning_effort": session.current_effort(fresh),
+                "model_family": session.catalog_model(fresh, fresh.get("model")), "provider_id": ui.model_provider_id(fresh),
                 "source": session.model_source(fresh), "model_sources": ui.model_sources(fresh),
                 "speed": session.current_speed(fresh), "speeds": session.model_speeds(fresh),
                 "variants": session.model_variants(fresh),

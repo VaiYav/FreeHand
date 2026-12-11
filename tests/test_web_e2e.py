@@ -737,6 +737,14 @@ def _type(page, text):
     page.call("Input.insertText", {"text": text})
 
 
+def _slash(page, command):
+    assert page.eval("document.getElementById('input').value") == ""
+    _type(page, command)
+    assert page.eval("document.getElementById('input').value") == command
+    page.wait_for(f"document.querySelector('#popup:not([hidden]) .on .k')?.textContent === {json.dumps(command)}")
+    _press(page, "Enter", 13)
+
+
 def _serve_page(tmp_path, srv, chrome_page):
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -753,24 +761,20 @@ def test_web_e2e_effort_is_picked_for_a_draft_without_starting_a_session(tmp_pat
     httpd = _serve_page(tmp_path, srv, chrome_page)
     hub = httpd.RequestHandlerClass.hub
     try:
-        _type(chrome_page, "half a message")
-        chrome_page.eval("document.getElementById('effort').click()")
+        _slash(chrome_page, "/effort")
         chrome_page.wait_for("Boolean(document.querySelector('.pop.efforts button'))")
         assert chrome_page.eval("view.session") is None and not hub.controllers
         assert not chrome_page.eval("document.getElementById('dialog').open")
-        assert chrome_page.eval("document.getElementById('input').value") == "half a message"
         chrome_page.eval("[...document.querySelectorAll('.pop.efforts button')]"
                          ".find(b => b.textContent.startsWith('Low')).click()")
-        chrome_page.wait_for("document.getElementById('effort-value').textContent === 'Low'")
+        chrome_page.wait_for("effortNow() === 'low'")
         assert chrome_page.eval("view.session") is None and not hub.controllers
-        assert chrome_page.eval("document.getElementById('input').value") == "half a message"
         assert chrome_page.eval("document.activeElement.id") == "input"          # typing goes on where it was
+        _type(chrome_page, "half a message")
         chrome_page.eval("window.__beforeReload = 1; location.reload()")
         chrome_page.wait_for("!window.__beforeReload && typeof view !== 'undefined' && Boolean(view.overview)"
-                             " && document.getElementById('input').value === 'half a message'"
-                             " && !document.getElementById('effort').hidden")
+                             " && document.getElementById('input').value === 'half a message'")
         assert chrome_page.eval("view.session") is None
-        assert chrome_page.eval("document.getElementById('effort-value').textContent") == "Low"
         _press(chrome_page, "Enter", 13)
         chrome_page.wait_for("view.state && !view.state.busy && document.body.innerText.includes('low effort it is')")
         assert chrome_page.eval("view.state.reasoning_effort") == "low"

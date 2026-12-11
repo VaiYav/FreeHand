@@ -3016,7 +3016,8 @@ class Interactive:
 
     def pick_model(self, arg: str) -> None:
         cfg = self.agent.cfg
-        source, current = session.model_source(cfg), cfg.get("model")
+        source = session.model_source(cfg)
+        current = session.catalog_model(cfg, cfg.get("model"))
         typed = False
         try:
             explicit, _ = session.split_model(arg)
@@ -3031,11 +3032,13 @@ class Interactive:
                 if not done:
                     return
             names, rows = [], []
-            for group in [{"source": source, "name": connections.label(cfg), "models": primary}, *groups]:
+            main = {"source": source, "provider_id": model_provider_id(cfg), "name": connections.label(cfg),
+                    "models": primary}
+            for group in [main, *groups]:
                 group_source = group["source"]
                 for model in group["models"]:
-                    label = f"{group_source}:{model}"
-                    names.append(label)
+                    label = f"{group['provider_id']}:{model}"
+                    names.append(f"{group_source}:{model}")
                     rows.append((label, "current" if group_source == source and model == current else group["name"]))
             if not rows:
                 self.say("Use /model provider:model to enter a model ID.", "dim")
@@ -3101,13 +3104,13 @@ class Interactive:
         what is typed meanwhile does not end up in the picker's filter); it is fetched once per API."""
         saved = connections.saved_models(self.agent.cfg)
         if saved is not None:
-            return list(saved)
+            return session.catalog_models(self.agent.cfg, saved)
         key = models_key(self.agent.cfg)
         if self.model_cache.get(key):
-            return self.model_cache[key]
+            return session.catalog_models(self.agent.cfg, self.model_cache[key])
         if models_key(self.agent.cfg) in _models_seen:           # fetched at the start, in the background
             self.model_cache[key] = models_now(self.agent.cfg)
-            return list(self.model_cache[key])
+            return session.catalog_models(self.agent.cfg, self.model_cache[key])
         try:
             done, got = self.wait("Listing the models", lambda: list_models(self.agent.cfg))
         except Exception as exc:  # noqa: BLE001
@@ -3117,7 +3120,7 @@ class Interactive:
         if not done:
             return []
         self.model_cache[key] = list(got)
-        return list(got)
+        return session.catalog_models(self.agent.cfg, got)
 
 
 def label_text(entry: dict[str, Any]) -> str:
@@ -3205,25 +3208,38 @@ def apply_resume_options(agent: Agent, overrides: dict[str, Any]) -> None:
             agent.cfg.update(changes)
 
 
+def model_provider_id(cfg: dict[str, Any]) -> str:
+    """The service shown to the person, independent of the saved connection's name and ID."""
+    if cfg.get("gateway"):
+        return "gateway"
+    provider = providers.get(cfg.get("provider"))
+    return session.service_of(provider.name, cfg.get("api_base") or provider.api_base) or provider.name
+
+
 def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
     """A model list for the browser (the connection's saved list when it has one), with the reasoning efforts each
     listed model takes at this service."""
     models = offered_models(cfg)
-    names = models or ([cfg["model"]] if cfg.get("model") else [])
+    current = session.catalog_model(cfg, cfg.get("model"))
+    names = models or ([current] if current else [])
     catalogs: dict[str, list[str]] = {}
+    families = {}
     devin = cfg.get("provider") in (providers.DEVIN, providers.DEVIN_ACP)
     if devin:
         for uid in session.devin_models(cfg):
-            family = providers.DevinChat.variant(uid)[0]
+            family = session.catalog_model(cfg, uid)
             catalogs.setdefault(family, []).append(uid)
+            if uid != family:
+                families[uid] = family
     efforts, speeds, variants = {}, {}, {}
     for name in names:
-        catalog = catalogs.get(providers.DevinChat.variant(name)[0], []) if devin else None
+        catalog = catalogs.get(name, []) if devin else None
         efforts[name] = session.model_efforts(cfg, name, catalog=catalog)
         speeds[name] = session.model_speeds(cfg, name, catalog=catalog)
         if options := session.model_variants(cfg, name, catalog=catalog):
             variants[name] = options
-    return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg),
+    return {"models": models, "current": current, "model_family": current, "model_families": families,
+            "provider_id": model_provider_id(cfg), "models_scope": models_scope(cfg),
             "source": session.model_source(cfg), "speed": session.current_speed(cfg),
             "reasoning_effort": session.current_effort(cfg),
             "efforts": efforts, "speeds": speeds, "variants": variants}
@@ -3235,7 +3251,8 @@ def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     current = session.model_source(cfg)
     profiles = settings.get("connections") or {}
     seen = [connections.identity(cfg)]
-    sources = [{"source": current, "name": (profiles.get(cfg.get("connection_id")) or {}).get("name") or current}]
+    sources = [{"source": current, "provider_id": model_provider_id(cfg),
+                "name": (profiles.get(cfg.get("connection_id")) or {}).get("name") or current}]
     for cid, profile in profiles.items():
         source = f"connection/{cid}"
         if source == current:
@@ -3245,7 +3262,8 @@ def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:
         except ValueError:
             continue
         ready = target["provider"] == providers.CHAT or connections.credential(target)["ready"]
-        sources.append({"source": source, "name": profile["name"], "ready": ready})
+        sources.append({"source": source, "provider_id": model_provider_id(target),
+                        "name": profile["name"], "ready": ready})
         seen.append(connections.identity(target))
     for source in dict.fromkeys((*providers.PROVIDERS, *session.SERVICES)):
         if source == current:
@@ -3264,7 +3282,7 @@ def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:
             if source == "openai" and not auth.Store().has_login():
                 continue
         seen.append(identity)
-        sources.append({"source": source, "name": source})
+        sources.append({"source": source, "provider_id": model_provider_id(target), "name": source})
     return sources
 
 
@@ -3292,7 +3310,7 @@ def models_now(cfg: dict[str, Any]) -> list[str]:
 def offered_models(cfg: dict[str, Any]) -> list[str]:
     """The models a picker offers: the connection's saved list when it has one, else discovery now."""
     saved = connections.saved_models(cfg)
-    return list(saved) if saved is not None else models_now(cfg)
+    return session.catalog_models(cfg, saved if saved is not None else models_now(cfg))
 
 
 def warm_models(cfg: dict[str, Any]) -> None:

@@ -619,12 +619,14 @@ def test_the_model_chip_opens_a_searchable_model_list_without_effort_or_speed(tm
     monkeypatch.setattr("freehand.ui._fetch_models", slow)
     srv = FakeResponses([[say("on luna")]])
     httpd, hub = serve(tmp_path, srv.url, page)
-    # each row says the model's name as people say it; the service's own spelling is its tooltip
+    labels = "[...document.querySelectorAll('.pop.models .model-list button .name')].map(n => n.textContent)"
     names = "[...document.querySelectorAll('.pop.models .model-list button')].map(b => b.title)"
     try:
         page.wait_for("Array.isArray(view.models)", timeout=10)          # fetched while the page was looked at
         page.eval("$('model').click()")
         assert page.eval(names) == ["claude-haiku", "gpt-luna", "gpt-sol"]      # no wait: drawn in the click
+        assert page.eval(labels) == ["openai-responses:claude-haiku", "openai-responses:gpt-luna",
+                                     "openai-responses:gpt-sol"]
         assert page.eval("document.activeElement.type") == "search"
         assert not page.eval("Boolean(document.querySelector('.pop.models button:not([role=option])'))")
         assert not page.eval("Boolean(document.querySelector('.pop.efforts, .pop.speeds'))")
@@ -632,16 +634,15 @@ def test_the_model_chip_opens_a_searchable_model_list_without_effort_or_speed(tm
         assert page.eval(names) == ["gpt-luna", "gpt-sol"]
         e2e._press(page, "ArrowDown", 40)
         e2e._press(page, "Enter", 13)
-        page.wait_for("!document.querySelector('.pop') && $('model').title.startsWith('gpt-sol')")
+        page.wait_for("!document.querySelector('.pop') && $('model').title.startsWith('openai-responses:gpt-sol')")
         assert page.eval("document.activeElement.id") == "input" and page.eval("view.session") is None
         page.eval("$('model').click()")                                         # again: the pick is marked
         assert page.eval("document.querySelector('.model-list button.current').title") == "gpt-sol"
         page.call("Input.insertText", {"text": "my-own-model"})
-        assert page.eval("[...document.querySelectorAll('.pop.models .model-list button .name')]"
-                         ".map(b => b.textContent)") == ["Use “my-own-model”"]
+        assert page.eval(labels) == ["openai-responses:my-own-model"]
         e2e._press(page, "Escape", 27)
         page.wait_for("!document.querySelector('.pop')")
-        assert page.eval("$('model').title").startswith("gpt-sol")              # Esc picked nothing
+        assert page.eval("$('model').title").startswith("openai-responses:gpt-sol")    # Esc kept the selected model
         assert len(fetched) == 1                                                # the server kept the list
         assert not page.exceptions, f"JS exceptions: {page.exceptions}"
     finally:
@@ -769,12 +770,13 @@ def test_the_effort_buttons_are_those_the_picked_model_takes(tmp_path, page, mon
         page.wait_for("Array.isArray(view.models) && view.models.length && document.querySelector('.pop.models')")
         page.eval(f"[...document.querySelectorAll('.pop.models .model-list button')]"
                   f".find(b => b.title === '{model}').click()")
-        page.wait_for(f"!document.querySelector('.pop') && $('model').title.startsWith('{model}')")
+        page.wait_for(f"!document.querySelector('.pop') && $('model').title.startsWith('openai-responses:{model}')")
 
-    def offered():
-        page.eval("$('effort').click()")
+    def offered(selected):
+        e2e._slash(page, "/effort")
         page.wait_for("Boolean(document.querySelector('.pop.efforts'))")
         shown = page.eval(choices)
+        assert page.eval("document.querySelector('.pop.efforts [aria-checked=true]').textContent").strip() == selected
         e2e._press(page, "Escape", 27)
         page.wait_for("!document.querySelector('.pop')")
         return shown
@@ -784,15 +786,15 @@ def test_the_effort_buttons_are_those_the_picked_model_takes(tmp_path, page, mon
         page.eval("setEffort('medium')")
         pick("gpt-sol")
         assert "reasoning effort Medium → High (gpt-sol takes Low, High, Max)" in page.eval("$('toasts').textContent")
-        assert offered() == ["Low", "High", "Max"]
-        assert page.eval("$('effort-value').textContent") == "High"
+        assert offered("High") == ["Low", "High", "Max"]
         pick("gpt-luna")
-        assert offered() == ["Off", "On"]
-        assert page.eval("$('effort-value').textContent") == "On"
+        assert offered("On") == ["Off", "On"]
         pick("gpt-fixed")
-        assert page.eval("$('effort').hidden")
+        e2e._slash(page, "/effort")
+        assert not page.eval("Boolean(document.querySelector('.pop.efforts'))")
+        assert "sets its reasoning effort" in page.eval("$('toasts').textContent")
         pick("gpt-other")
-        assert offered() == ["Low", "Medium", "High", "Extra high", "Max"]
+        assert offered("High") == ["Low", "Medium", "High", "Extra high", "Max"]
         assert not page.exceptions, f"JS exceptions: {page.exceptions}"
     finally:
         stop(httpd, srv)

@@ -123,12 +123,12 @@ def test_models_command_uses_the_devin_cli_credential(monkeypatch, capsys):
     monkeypatch.setattr(providers._devinconnect, "load_api_key", lambda: "cli-token")
     def refresh(key, base, provider, timeout=60):
         calls["call"] = (key, base, provider)
-        return [{"slug": "swe-2-1-medium"}]
+        return [{"slug": model} for model in ("swe-2-1-medium", "swe-2-1-high", "swe-2-1-medium-lightning")]
     monkeypatch.setattr(session, "refresh_models", refresh)
     args = SimpleNamespace(provider=providers.DEVIN, sync=False, catalog_url=None)
     assert cli.cmd_models(args) == 0
     assert calls["call"] == ("cli-token", providers.DevinChat.api_base, providers.DEVIN)
-    assert "swe-2-1-medium" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines() == ["swe-2-1"]
 
 
 def test_models_command_respects_devin_auth_none(monkeypatch, capsys):
@@ -257,9 +257,9 @@ def test_cli_devin_combines_effort_and_speed_from_a_cold_catalog(tmp_path, monke
 
     monkeypatch.setattr(devinconnect, "fetch_model_uids", catalog)
     monkeypatch.setattr(devinconnect, "stream_chat", reply)
-    model = ["--model", "devin:fixture-medium"]
+    model = ["--model", "devin:fixture"]
     if resume:
-        assert cli.main([*model, "-p", "first message"]) == 0
+        assert cli.main(["--model", "devin:fixture-medium", "-p", "first message"]) == 0
         assert selectors == ["fixture-medium"] and not discovery
         model = ["--continue"]
     assert cli.main([*model, "--effort", "high", "--speed", "fast", "-p", "hello"]) == 0

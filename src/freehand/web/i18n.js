@@ -194,7 +194,6 @@
     "Back to latest ↓": "回到最新 ↓",
     "What should the model do?": "希望模型做些什么？",
     "Message to the model": "发给模型的消息",
-    "Effort": "推理强度",
     "Speed": "速度", "Standard": "标准", "Fast": "快速", "Ultrafast": "极速",
     "The selected model sets its reasoning effort": "推理强度由所选模型决定",
     "The selected model sets its speed": "速度由所选模型决定",

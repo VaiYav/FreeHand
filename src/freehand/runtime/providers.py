@@ -1208,7 +1208,10 @@ class DevinChat(Chat):
     DEFAULT_EFFORT = {"swe-2": "medium", "swe-2-1": "medium", "swe-2-flash": "medium", "gemini-4-argon": "medium"}
     ALIASES = {"swe2": "swe-2", "swe-2-0": "swe-2", "swe2-1": "swe-2-1", "swe-2.1": "swe-2-1"}
     TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    SPEEDS = ("standard", "fast", "ultrafast")
     SPEED_SUFFIXES = {"fast": "fast", "priority": "fast", "lightning": "ultrafast", "ultrafast": "ultrafast"}
+    FIXED_THINKING = ("claude-opus-4-6", "claude-sonnet-4-6")
+    BARE_EFFORTS = {"swe-2-1": "medium", "swe-1-7": "max", "glm-5-2": "high"}
 
     @classmethod
     def _tier_index(cls, effort: str) -> int:
@@ -1254,11 +1257,21 @@ class DevinChat(Chat):
         # A Fusion UID includes the exact IDs of both companion models.
         if name.startswith("fusion-"):
             return name, "", "standard"
-        base, _, suffix = name.rpartition("-")
-        speed = cls.SPEED_SUFFIXES.get(suffix, "standard")
-        if speed != "standard":
-            name, (base, _, suffix) = base, base.rpartition("-")
-        return (base, suffix, speed) if suffix in cls.TIERS else (name, "", speed)
+        capacity = "-1m" if name.endswith("-1m") else ""
+        wire = name.removesuffix(capacity) if capacity else name
+        base, _, suffix = wire.rpartition("-")
+        if suffix in cls.SPEED_SUFFIXES:
+            family, _, effort = base.rpartition("-")
+            if effort in cls.TIERS:
+                return family + capacity, effort, cls.SPEED_SUFFIXES[suffix]
+            if wire == "swe-2-1-lightning":
+                return base + capacity, "medium", "ultrafast"
+        if suffix in cls.TIERS:
+            return base + capacity, suffix, "standard"
+        if suffix == "thinking" and base in cls.FIXED_THINKING:
+            return base + capacity, "high", "standard"
+        effort = "none" if wire in cls.FIXED_THINKING else cls.BARE_EFFORTS.get(wire, "")
+        return name, effort, "standard"
 
     @classmethod
     def variants(cls, model: str, catalog: list[str] | tuple[str, ...]) -> dict[tuple[str, str], str]:
@@ -1267,8 +1280,19 @@ class DevinChat(Chat):
         for uid in catalog:
             base, effort, speed = cls.variant(uid)
             if base == family:
-                variants[effort, speed] = uid
+                variants.setdefault((effort, speed), uid)
         return variants
+
+    @classmethod
+    def default_options(cls, model: str, variants: dict[tuple[str, str], str]) -> tuple[str, str]:
+        family, effort, speed = cls.variant(model)
+        name = cls.ALIASES.get(model, model).replace(".", "-")
+        if not variants or (effort, speed) in variants or name != family:
+            return effort, speed
+        speed = next(mode for mode in cls.SPEEDS if any(s == mode for _, s in variants))
+        levels = tuple(e for e, s in variants if s == speed and e)
+        effort = cls._nearest_variant(effort or cls.DEFAULT_EFFORT.get(family, "medium"), levels) if levels else ""
+        return effort, speed
 
     @classmethod
     def efforts(cls, model: str, catalog: list[str] | tuple[str, ...] = ()) -> list[str]:
@@ -1281,32 +1305,38 @@ class DevinChat(Chat):
     def speeds(cls, model: str, catalog: list[str] | tuple[str, ...] = (), effort: str | None = None) -> list[str]:
         variants = cls.variants(model, catalog)
         if effort is None:
-            family, inherent_effort, _ = cls.variant(model)
-            fallback = "medium" if ("medium", "standard") in variants else ""
-            effort = inherent_effort or cls.DEFAULT_EFFORT.get(family, fallback)
+            effort, _ = cls.default_options(model, variants)
         offered = {speed for level, speed in variants if level == effort}
-        return [speed for speed in ("standard", "fast", "ultrafast") if speed in offered] if len(offered) > 1 else []
+        return [speed for speed in cls.SPEEDS if speed in offered] if len(offered) > 1 else []
 
     @classmethod
     def selected_variant(cls, cfg: dict[str, Any]) -> str:
         model = str(cfg.get("model") or "swe-2-1-medium")
         effort, speed = cfg.get("devin_effort"), cfg.get("speed")
         catalog = cfg.get("devin_models") or ()
+        if model == "fusion" and effort is None and speed is None:
+            composites = [uid for uid in catalog if uid.startswith("fusion-") and "-sidekick-" in uid]
+            if composites:
+                # The catalog puts the provider's recommended standard pair first.
+                return next((uid for uid in composites if all(cls.variant(peer)[2] == "standard"
+                            for peer in uid.removeprefix("fusion-").split("-sidekick-", 1))), composites[0])
         if effort is None and speed is None:
-            return model if model in catalog else cls.selector(model, cfg.get("reasoning_effort"))
-        family, default_effort, default_speed = cls.variant(model)
+            if model in catalog:
+                return model
+            variants = cls.variants(model, catalog)
+            options = cls.default_options(model, variants)
+            if options in variants:
+                return variants[options]
+            return cls.selector(model, cfg.get("reasoning_effort"))
+        family, _, _ = cls.variant(model)
         variants = cls.variants(model, catalog)
+        default_effort, default_speed = cls.default_options(model, variants)
         wanted_effort = effort or default_effort
         wanted_speed = speed or default_speed
         if (wanted_effort, wanted_speed) in variants:
             return variants[wanted_effort, wanted_speed]
         if not variants and wanted_speed == "standard" and effort in cls.EFFORT_VARIANTS.get(family, ()):
             return cls.selector(family, effort)
-        if not wanted_effort:
-            # A family alias can omit its default effort even when the speed variants spell it out.
-            wanted_effort = cls.DEFAULT_EFFORT.get(family, "medium")
-            if (wanted_effort, wanted_speed) in variants:
-                return variants[wanted_effort, wanted_speed]
         if speed in (None, "standard") and effort is None and not variants:
             return model
         raise HTTPStatusError(400, f"{model} does not offer {wanted_effort or 'default'} "
@@ -2099,6 +2129,7 @@ class DevinACP(Chat):
         if model == "auto":
             model = "adaptive"
         family, _, _ = DevinChat.variant(model)
+        fixed_thinking = family.removesuffix("-1m") in DevinChat.FIXED_THINKING
         try:
             client = self.client_for(model)
         except _devinacp.ACPError as exc:
@@ -2109,8 +2140,10 @@ class DevinACP(Chat):
         agent._last_transport = "devin-acp"
         agent._resp = client
         try:
-            session_id = client.new_session(effort=cfg.get("devin_effort"), speed=cfg.get("speed"),
-                                            accept_model=lambda current: DevinChat.variant(current)[0] == family)
+            accept_model = (lambda current: current == model) if fixed_thinking else (
+                lambda current: DevinChat.variant(current)[0] == family)
+            session_id = client.new_session(effort=None if fixed_thinking else cfg.get("devin_effort"),
+                                            speed=cfg.get("speed"), accept_model=accept_model)
         except _devinacp.ACPError as exc:
             agent._resp = None
             raise HTTPStatusError(400, str(exc)) from None

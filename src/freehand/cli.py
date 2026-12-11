@@ -496,8 +496,12 @@ def cmd_models(args: argparse.Namespace) -> int:
         _, message = connections.discovery_error(exc)
         print(message, file=sys.stderr)
         return 1
-    for m in models:
-        print(m["slug"] if m["name"] == m["slug"] else f"{m['slug']}  ({m['name']})")
+    if not gw and name in (providers.DEVIN, providers.DEVIN_ACP):
+        for model in session.catalog_models({"provider": name}, [m["slug"] for m in models]):
+            print(model)
+    else:
+        for m in models:
+            print(m["slug"] if m["name"] == m["slug"] else f"{m['slug']}  ({m['name']})")
     if not args.provider and sys.stderr.isatty():
         print("Use `freehand models --all` for provider-qualified models.", file=sys.stderr)
     return 0

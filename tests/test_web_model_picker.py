@@ -216,7 +216,7 @@ def test_unavailable_discovery_keeps_manual_input_without_advertising_global_his
     assert picker(page) == expected[discovery]
     page.eval(f"document.querySelector('.models input').value = {json.dumps(CLAUDE)}; "
               "document.querySelector('.models input').dispatchEvent(new Event('input'))")
-    assert page.eval("document.querySelector('.model-list button').textContent") == f"Use “{CLAUDE}”"
+    assert page.eval("document.querySelector('.model-list button').textContent") == f"openai-chat:{CLAUDE}"
     assert page.eval("document.querySelector('.model-heading').textContent") == "All models"
     assert page.eval("document.querySelectorAll('.model-list .star').length") == 0
     page.eval("document.querySelector('.models input').value = 'private-model'; "

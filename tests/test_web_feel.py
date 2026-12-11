@@ -112,7 +112,7 @@ def test_the_model_in_use_is_listed_where_the_service_lists_none(page):
     page.eval("view.models = []; prefetchModels = async () => {}; view.next = {model: 'local-model'}; "
               "pickModel()")
     assert page.eval("[...document.querySelectorAll('.model-list button')].map(b => b.title)") == ["local-model"]
-    assert page.eval("document.querySelector('.model-list button .name').textContent") == "openai-responses: Local Model"
+    assert page.eval("document.querySelector('.model-list button .name').textContent") == "openai:local-model"
     assert "does not list its models" in page.eval("document.querySelector('.model-list .empty').textContent")
     assert page.eval("document.querySelectorAll('.model-list .star').length") == 1
     # nothing to list at all: nothing to star either

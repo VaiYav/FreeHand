@@ -130,16 +130,18 @@ over the endpoint. No connection discovery or inference is automatically run mer
 The Models picker in the terminal (`/model`), browser and desktop shows models from signed-in providers and saved
 connections. Choose a provider's row to use it in the current conversation or the draft you are writing. Other
 conversations keep their own connection. Settings still controls the default for new conversations.
-In the browser and desktop composer, search the model picker by name or `provider:model`. Use the separate
-**Effort** and **Speed** controls to choose parameters supported by that model.
+Search the model picker by name or `provider:model`. Devin options for one model family share a single row.
+Use `/effort` and `/speed` to choose supported parameters in separate menus.
+Fusion appears once and uses the first Standard configuration available in Devin's catalog. Existing explicit
+variant IDs remain valid.
 
 Use `freehand models --all` to see qualified names for the terminal. For example:
 
 ```bash
-freehand --model devin-acp:swe-2-1-medium --effort high --speed ultrafast
+freehand --model devin-acp:swe-2-1 --effort high --speed ultrafast
 ```
 
-In the terminal, `/model devin-acp:swe-2-1-medium` switches a conversation, and `/effort` and `/speed` show its
+In the terminal, `/model devin-acp:swe-2-1` switches a conversation, and `/effort` and `/speed` show its
 available controls. A saved connection can be addressed as `connection/<id>:<model>`. An unqualified model ID uses
 the current connection. Freehand converts the transcript when moving between API formats and carries over the
 messages and tool results.

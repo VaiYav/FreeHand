@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from freehand.runtime import devinacp, providers
+from freehand import session
+from freehand.runtime import devinacp, devinconnect, providers
 
 
 def agent(items=(), prompt="system prompt", **cfg):
@@ -99,11 +100,14 @@ for line in sys.stdin:
         config = json.loads((Path(os.environ["XDG_CONFIG_HOME"]) / "devin" / "config.json").read_text())
         assert {"read", "write", "exec", "mcp__*"} <= set(config["permissions"]["deny"])
         sessions += 1
-        model = "adaptive" if sys.argv[-1] == "adaptive" else "swe-2-1-medium"
-        reply(msg, {"sessionId": "fake-%d" % sessions,
-                    "configOptions": [{"id": "model", "currentValue": model},
-                                      {"id": "thought_level", "currentValue": "medium"},
-                                      {"id": "speed", "currentValue": "standard"}]})
+        requested = sys.argv[-1]
+        if requested.startswith("claude-opus-4-6"):
+            options = [{"id": "model", "currentValue": requested}]
+        else:
+            model = "adaptive" if requested == "adaptive" else "swe-2-1-medium"
+            options = [{"id": "model", "currentValue": model}, {"id": "thought_level", "currentValue": "medium"},
+                       {"id": "speed", "currentValue": "standard"}]
+        reply(msg, {"sessionId": "fake-%d" % sessions, "configOptions": options})
     elif method == "session/set_mode":
         assert msg["params"]["modeId"] == "ask"
         reply(msg, {})
@@ -298,6 +302,54 @@ def test_devin_variants_route_only_supported_combinations():
     assert providers.DevinChat.speeds("swe-1-6-fast", variants) == []
     with pytest.raises(providers.HTTPStatusError):
         providers.DevinChat.selected_variant({**cfg, "speed": "fast"})
+
+
+def test_model_catalog_collapses_settings_but_preserves_distinct_models():
+    fusion_fast = "fusion-claude-opus-5-5-medium-fast-sidekick-swe-2-medium"
+    fusion_standard = "fusion-claude-opus-5-5-medium-sidekick-swe-2-medium"
+    catalog = ["swe-2-1-medium", "swe-2-1-lightning", "swe-2-1-high-lightning", "swe-2-flash-high",
+               "nemotron-3-5-lightning-none", "nemotron-3-5-lightning-high", "glm-5-2", "glm-5-2-max-1m",
+               "glm-5-2-1m", "claude-opus-4-6-thinking", "claude-opus-4-6", fusion_fast, fusion_standard]
+    cfg = {"provider": providers.DEVIN_ACP, "devin_models": catalog}
+    assert session.catalog_models(cfg, catalog) == [
+        "swe-2-1", "swe-2-flash", "nemotron-3-5-lightning", "glm-5-2", "glm-5-2-1m", "claude-opus-4-6", "fusion",
+    ]
+    assert session.catalog_model(cfg, "auto") == "adaptive"
+    assert session.catalog_models({"provider": providers.RESPONSES}, catalog) == catalog
+    assert providers.DevinChat.selected_variant({**cfg, "model": "fusion"}) == fusion_standard
+    assert providers.DevinChat.selected_variant({**cfg, "model": fusion_fast}) == fusion_fast
+    assert session.model_variants({**cfg, "model": "fusion"}) is None
+
+
+def test_cold_family_pick_starts_standard_and_commands_pick_exact_variants(tmp_path, monkeypatch):
+    models = ["fixture-high-fast", "fixture-high", "fixture-low", "fixture-low-fast"]
+    monkeypatch.setenv("DEVIN_API_KEY", "fixture")
+    monkeypatch.setattr(devinconnect, "fetch_model_uids", lambda *args, **kwargs: models)
+    cfg = session.new_config(tmp_path, interactive=True, overrides={"model": "devin:fixture"})
+    assert cfg["model"] == "fixture" and cfg["devin_models"] == models
+    assert providers.DevinChat.selected_variant(cfg) == "fixture-high"
+    assert session.current_effort(cfg) == "high" and session.current_speed(cfg) == "standard"
+    assert session.model_efforts(cfg) == ["low", "high"]
+    assert session.model_speeds(cfg) == ["standard", "fast"]
+    cfg.update(session.option_changes(cfg, effort="low"))
+    assert providers.DevinChat.selected_variant(cfg) == "fixture-low"
+    cfg.update(session.option_changes(cfg, speed="fast"))
+    assert providers.DevinChat.selected_variant(cfg) == "fixture-low-fast"
+    assert session.current_effort(cfg) == "low" and session.current_speed(cfg) == "fast"
+    session.write_settings({"provider": providers.DEVIN, "model": "fixture"})
+    assert providers.DevinChat.selected_variant(session.new_config(tmp_path, interactive=True)) == "fixture-high"
+
+
+def test_acp_thinking_option_uses_and_verifies_legacy_selector(fake_devin):
+    catalog = ["claude-opus-4-6", "claude-opus-4-6-thinking"]
+    cfg = {"model": catalog[0], "provider": providers.DEVIN_ACP, "devin_models": catalog}
+    assert session.model_efforts(cfg) == ["none", "high"]
+    cfg.update(session.option_changes(cfg, effort="high"))
+    p = providers.DevinACP()
+    try:
+        assert p.send(agent(**cfg), None, "")["model"] == catalog[1]
+    finally:
+        p.close()
 
 
 def test_custom_devin_connect_endpoint_does_not_get_cli_key(monkeypatch):

@@ -297,14 +297,19 @@ class Controller:
             queued, waiting = list(self.queued), list(self.waiting)
             pending = dict(self.pending)
         selected = self.pending_model(cfg, pending)
-        pending_options = {"speed": session.current_speed(selected),
-                           "reasoning_effort": session.current_effort(selected)} if pending.get("model") else None
+        pending_options = None
+        if pending.get("model"):
+            pending_options = {"speed": session.current_speed(selected),
+                               "reasoning_effort": session.current_effort(selected),
+                               "model_family": session.catalog_model(selected, selected.get("model")),
+                               "provider_id": ui.model_provider_id(selected)}
         return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
                 "project": session.project_path(info), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
                 "elsewhere": bool(self.elsewhere and not self.busy),
                 "pinned": bool(info.get("pinned")), "archived": bool(info.get("archived")),
                 "model": cfg.get("model"), "reasoning_effort": session.current_effort(cfg),
+                "model_family": session.catalog_model(cfg, cfg.get("model")), "provider_id": ui.model_provider_id(cfg),
                 "efforts": session.model_efforts(selected), "source": session.model_source(cfg),
                 "speed": session.current_speed(cfg), "speeds": session.model_speeds(selected),
                 "variants": session.model_variants(selected),

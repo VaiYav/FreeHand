@@ -263,7 +263,8 @@ def model_efforts(config: dict[str, Any], model: str | None = None, *, catalog: 
         catalog = devin_models(config) if catalog is None else catalog
         offered = providers.DevinChat.efforts(name, catalog)
         variants = providers.DevinChat.variants(name, catalog)
-        speed = current_speed({**config, "model": name})
+        _, standard = providers.DevinChat.default_options(name, variants)
+        speed = config.get("speed") or standard
         return [e for e in offered if (e, speed) in variants] if variants else offered
     cached = modelmetadata.clean_efforts(models_cache().get("efforts"))
     found = modelmetadata.efforts([cached, modelmetadata.bundled_efforts()], config.get("api_base"), name)
@@ -272,6 +273,19 @@ def model_efforts(config: dict[str, Any], model: str | None = None, *, catalog: 
 
 OPENAI_ULTRAFAST = {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"}
 ANTHROPIC_FAST = {"claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2"}
+
+
+def catalog_model(cfg: dict[str, Any], model: str | None) -> str | None:
+    provider = cfg.get("provider")
+    if not model or provider not in (providers.DEVIN, providers.DEVIN_ACP):
+        return model
+    if provider == providers.DEVIN_ACP and model == "auto":
+        return "adaptive"
+    return "fusion" if model.startswith("fusion-") else providers.DevinChat.variant(model)[0]
+
+
+def catalog_models(cfg: dict[str, Any], names: list[str]) -> list[str]:
+    return list(dict.fromkeys(family for name in names if (family := catalog_model(cfg, name))))
 
 
 def devin_models(cfg: dict[str, Any]) -> list[str]:
@@ -302,6 +316,14 @@ def prepare_model_options(cfg: dict[str, Any]) -> None:
         pass
 
 
+def devin_selection_catalog(cfg: dict[str, Any]) -> list[str]:
+    """Prime family selectors at selection time, while exact legacy UIDs work without discovery."""
+    model = cfg.get("model")
+    if model and catalog_model(cfg, model) == model:
+        prepare_model_options(cfg)
+    return devin_models(cfg)
+
+
 def model_speeds(cfg: dict[str, Any], model: str | None = None, *, catalog: list[str] | None = None) -> list[str]:
     cfg, name = model_route(cfg, model)
     provider = cfg.get("provider")
@@ -330,7 +352,7 @@ def speed_changes(cfg: dict[str, Any], speed: str) -> dict[str, Any]:
         catalog = devin_models(cfg)
         name = str(cfg.get("model") or "")
         variants = providers.DevinChat.variants(name, catalog)
-        effort = cfg.get("devin_effort") or providers.DevinChat.variant(name)[1]
+        effort = cfg.get("devin_effort") or providers.DevinChat.default_options(name, variants)[0]
         offered = [mode for level, mode in variants if level == effort] or model_speeds(cfg)
     else:
         offered = model_speeds(cfg)
@@ -375,28 +397,34 @@ def model_variants(cfg: dict[str, Any], model: str | None = None, *,
         return None
     options: dict[str, list[str]] = {}
     catalog = devin_models(cfg) if catalog is None else catalog
-    for level, speed in providers.DevinChat.variants(name, catalog):
+    variants = providers.DevinChat.variants(name, catalog)
+    for level, speed in variants:
         options.setdefault(level, []).append(speed)
     if not options:
         return None
-    selected = {**cfg, "model": name}
-    _, inherent_effort, _ = providers.DevinChat.variant(name)
-    level = selected.get("devin_effort") or inherent_effort or None
-    return {"options": options, "effort": level, "speed": current_speed(selected)}
+    effort, speed = providers.DevinChat.default_options(name, variants)
+    return {"options": options, "effort": cfg.get("devin_effort") or effort or None,
+            "speed": cfg.get("speed") or speed}
 
 
 def current_speed(cfg: dict[str, Any]) -> str:
     if cfg.get("speed"):
         return cfg["speed"]
     if cfg.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
-        return providers.DevinChat.variant(str(cfg.get("model") or ""))[2]
+        model = str(cfg.get("model") or "")
+        variants = providers.DevinChat.variants(model, devin_models(cfg))
+        return providers.DevinChat.default_options(model, variants)[1]
     tier = cfg.get("service_tier")
     return "fast" if tier == "priority" else tier if tier in ("fast", "ultrafast") else "standard"
 
 
 def current_effort(cfg: dict[str, Any]) -> str | None:
     if cfg.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
-        level = providers.DevinChat.variant(str(cfg.get("model") or ""))[1]
+        model = str(cfg.get("model") or "")
+        variants = providers.DevinChat.variants(model, devin_models(cfg))
+        if not variants:
+            model = providers.DevinChat.selector(model, cfg.get("reasoning_effort"))
+        level, _ = providers.DevinChat.default_options(model, variants)
         return cfg.get("devin_effort") or level or cfg.get("reasoning_effort")
     return cfg.get("reasoning_effort")
 
@@ -505,7 +533,8 @@ def model_config(cfg: dict[str, Any], value: str) -> dict[str, Any]:
     different = bool(source and source != model_source(cfg))
     if different:
         # Reset connection-owned settings before applying the destination profile.
-        route_keys = (*CONNECTION_SETTINGS, "connection_id", "saved_connection", "accounts", "model_defaults")
+        route_keys = (*CONNECTION_SETTINGS, "connection_id", "saved_connection", "accounts", "model_defaults",
+                      "devin_models")
         target = {**cfg, **dict.fromkeys(route_keys), **{k: target[k] for k in route_keys if k in target}}
         target["model_defaults"] = model_defaults(target)
     selected = {**target, "model": model}
@@ -534,6 +563,8 @@ def select_model(agent: Any, value: str) -> dict[str, Any]:
             raise ValueError(problem)
     if source:
         selected["session_local_model"] = True
+    if selected.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
+        selected["devin_models"] = devin_selection_catalog(selected)
     changes = {k: v for k, v in selected.items() if cfg.get(k) != v}
     if selected.get("provider") != cfg.get("provider") or any(
         k in changes for k in ("api_base", "api_key_env", "auth", "connection_id", "gateway")
@@ -888,6 +919,8 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     config["api_key_env"] = providers.key_env(config, providers.get(config.get("provider")))
     if source_changed and (problem := credentials_problem(config)):
         raise ValueError(problem)
+    if config.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
+        config["devin_models"] = devin_selection_catalog(config) if specified else devin_models(config)
     effort = overrides.get("reasoning_effort")
     config.update(option_changes(config, effort=effort, speed=speed))
     if effort is None:
@@ -905,6 +938,9 @@ def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | N
         # Outside the session: trashing its conversation must not remove files a branch still works on.
         cwd = (auth.home() / "workspaces" / sid).resolve()
     config = new_config(cwd, interactive=interactive, overrides=overrides)
+    if (config.get("provider") in (providers.DEVIN, providers.DEVIN_ACP) and not config.get("devin_models")
+            and not (overrides or {}).get("model")):
+        config["devin_models"] = devin_selection_catalog(config)
     if loose:
         cwd.mkdir(parents=True, exist_ok=True)
     d.mkdir(parents=True)

@@ -119,3 +119,34 @@ def test_pending_devin_effort_and_speed_apply_as_a_pair(client):
     controller.busy = False
     assert controller.apply_pending() is None
     assert providers.DevinChat.selected_variant(controller.agent.cfg) == "swe-2-1-high-fast"
+
+
+def test_catalog_collapses_devin_variants_and_preserves_a_legacy_sessions_model(client, monkeypatch):
+    legacy = "swe-2-1-high-lightning"
+    raw = [legacy, "swe-2-1-medium", "swe-2-1-high", "swe-2-flash-medium"]
+    session.save_setting("provider", providers.DEVIN_ACP)
+    session.save_setting("model", legacy)
+    session._atomic_write_json(auth.home() / "models.json", {"devin_catalogs": {providers.DEVIN_ACP: raw}})
+    monkeypatch.setattr(ui, "models_now", lambda cfg: raw)
+
+    sid = wb.create(client, no_project=True)
+    state = client.request(f"/api/sessions/{sid}")[1]["state"]
+    assert (state["provider_id"], state["model_family"], state["model"]) == (providers.DEVIN_ACP, "swe-2-1", legacy)
+    assert state["reasoning_effort"] == "high" and state["speed"] == "ultrafast"
+    status, catalog = client.request(f"/api/sessions/{sid}/models")
+    assert status == 200 and catalog["models"] == ["swe-2-1", "swe-2-flash"]
+    assert catalog["current"] == "swe-2-1" and catalog["model_families"][legacy] == "swe-2-1"
+    assert "ultrafast" in catalog["variants"]["swe-2-1"]["options"]["high"]
+
+
+def test_saved_connection_label_does_not_replace_the_actual_provider_id(client, monkeypatch):
+    model = "acme/model-fast"
+    cid = add(client, "Team account", {"provider": providers.CHAT, "model": model,
+                                      "api_base": session.SERVICES["openrouter"]["api_base"], "auth": "none"},
+              default=True)
+    monkeypatch.setattr(ui, "models_now", lambda _: [model])
+    state = client.request("/api/state")[1]
+    source = next(s for s in state["model_sources"] if s["source"] == f"connection/{cid}")
+    assert source["name"] == "Team account" and source["provider_id"] == "openrouter"
+    catalog = client.request("/api/models")[1]
+    assert catalog["provider_id"] == "openrouter" and catalog["models"] == [model]

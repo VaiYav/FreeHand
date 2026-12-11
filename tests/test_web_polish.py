@@ -221,28 +221,21 @@ def test_the_project_menu_offers_every_project_and_ticks_the_one_in_use(page):
     assert names == ["p1"] + [f"p{i}" for i in range(10, 15)]
 
 
-def test_the_model_picker_says_names_as_people_do_and_which_service_offers_each(page):
+def test_the_model_picker_shows_only_provider_and_model_identifier(page):
     page.wait_for("!view.modelsLoading")
     page.eval("view.overview.ready = true; view.overview.model = 'acme-gpt-6.1-sol'; "
               "view.models = ['acme-gpt-6.1-sol', 'relay-gpt-6.1-sol', 'claude-opus-5-5']; "
               "prefetchModels = async () => {}; pickModel()")
     page.wait_for("Boolean(document.querySelector('.pop.models .model-list button'))")
-    rows = page.eval("[...document.querySelectorAll('.pop.models .model-list button')].map(b => "
-                     "[b.querySelector('.name').textContent, b.querySelector('.source')?.textContent || '', b.title])")
-    assert ["openai-responses: GPT-6.1 Sol", "acme", "acme-gpt-6.1-sol"] in rows
-    assert ["openai-responses: GPT-6.1 Sol", "relay", "relay-gpt-6.1-sol"] in rows
-    assert ["openai-responses: Claude Opus 5.5", "", "claude-opus-5-5"] in rows
-    # the tick sits by the current model's name, in green, so every service's word stays in one column
+    labels = page.eval("[...document.querySelectorAll('.pop.models .model-list button')].map(b => b.textContent)")
+    assert labels == ["openai:acme-gpt-6.1-sol", "openai:relay-gpt-6.1-sol", "openai:claude-opus-5-5"]
+    # The tick stays beside the selected model.
     assert page.eval("document.querySelector('.pop.models button.current .name').nextElementSibling"
                      ".classList.contains('i')")
     assert page.eval("getComputedStyle(document.querySelector('.pop.models button.current > .i')).color") == \
         page.eval("(() => { const s = document.createElement('span'); s.style.color = 'var(--ok)'; "
                   "document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; })()")
-    rights = page.eval("[...document.querySelectorAll('.pop.models .source')]"
-                       ".map(s => s.getBoundingClientRect().right)")
-    assert len(rights) == 2 and abs(rights[0] - rights[1]) < 1
-    # a search finds a model by the name it shows as well as by its own
-    page.call("Input.insertText", {"text": "opus 5.5"})
+    page.call("Input.insertText", {"text": "openai:claude-opus"})
     page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 1")
     assert page.eval("document.querySelector('.pop.models .model-list button').title") == "claude-opus-5-5"
 

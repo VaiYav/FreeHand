@@ -255,12 +255,12 @@ def sync_connection(data: dict[str, Any]) -> None:
         profiles[cid]["config"] = {k: data[k] for k in CONNECTION_SETTINGS if k in data}
 
 
-def model_efforts(config: dict[str, Any], model: str | None = None) -> list[str]:
+def model_efforts(config: dict[str, Any], model: str | None = None, *, catalog: list[str] | None = None) -> list[str]:
     """The reasoning efforts to offer for *model* (default: the config's) at the config's service: those the service
     publishes, [] when it cannot be set, and every level but "none" when nothing is known (a gateway, say)."""
     config, name = model_route(config, model)
     if config.get("provider") in (providers.DEVIN, providers.DEVIN_ACP):
-        catalog = devin_models(config)
+        catalog = devin_models(config) if catalog is None else catalog
         offered = providers.DevinChat.efforts(name, catalog)
         variants = providers.DevinChat.variants(name, catalog)
         speed = current_speed({**config, "model": name})
@@ -302,11 +302,12 @@ def prepare_model_options(cfg: dict[str, Any]) -> None:
         pass
 
 
-def model_speeds(cfg: dict[str, Any], model: str | None = None) -> list[str]:
+def model_speeds(cfg: dict[str, Any], model: str | None = None, *, catalog: list[str] | None = None) -> list[str]:
     cfg, name = model_route(cfg, model)
     provider = cfg.get("provider")
     if provider in (providers.DEVIN, providers.DEVIN_ACP):
-        return providers.DevinChat.speeds(name, devin_models(cfg), effort=cfg.get("devin_effort"))
+        catalog = devin_models(cfg) if catalog is None else catalog
+        return providers.DevinChat.speeds(name, catalog, effort=cfg.get("devin_effort"))
     own = providers.get(provider).api_base
     if cfg.get("gateway") or str(cfg.get("api_base") or own).rstrip("/") != own:
         return []
@@ -367,12 +368,14 @@ def option_changes(cfg: dict[str, Any], *, effort: str | None = None, speed: str
     return changes
 
 
-def model_variants(cfg: dict[str, Any], model: str | None = None) -> dict[str, Any] | None:
+def model_variants(cfg: dict[str, Any], model: str | None = None, *,
+                   catalog: list[str] | None = None) -> dict[str, Any] | None:
     cfg, name = model_route(cfg, model)
     if cfg.get("provider") not in (providers.DEVIN, providers.DEVIN_ACP):
         return None
     options: dict[str, list[str]] = {}
-    for level, speed in providers.DevinChat.variants(name, devin_models(cfg)):
+    catalog = devin_models(cfg) if catalog is None else catalog
+    for level, speed in providers.DevinChat.variants(name, catalog):
         options.setdefault(level, []).append(speed)
     if not options:
         return None

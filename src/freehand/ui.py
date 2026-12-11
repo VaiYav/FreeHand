@@ -3210,12 +3210,23 @@ def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
     listed model takes at this service."""
     models = offered_models(cfg)
     names = models or ([cfg["model"]] if cfg.get("model") else [])
+    catalogs: dict[str, list[str]] = {}
+    devin = cfg.get("provider") in (providers.DEVIN, providers.DEVIN_ACP)
+    if devin:
+        for uid in session.devin_models(cfg):
+            family = providers.DevinChat.variant(uid)[0]
+            catalogs.setdefault(family, []).append(uid)
+    efforts, speeds, variants = {}, {}, {}
+    for name in names:
+        catalog = catalogs.get(providers.DevinChat.variant(name)[0], []) if devin else None
+        efforts[name] = session.model_efforts(cfg, name, catalog=catalog)
+        speeds[name] = session.model_speeds(cfg, name, catalog=catalog)
+        if options := session.model_variants(cfg, name, catalog=catalog):
+            variants[name] = options
     return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg),
             "source": session.model_source(cfg), "speed": session.current_speed(cfg),
             "reasoning_effort": session.current_effort(cfg),
-            "efforts": {name: session.model_efforts(cfg, name) for name in names},
-            "speeds": {name: session.model_speeds(cfg, name) for name in names},
-            "variants": {name: variants for name in names if (variants := session.model_variants(cfg, name))}}
+            "efforts": efforts, "speeds": speeds, "variants": variants}
 
 
 def model_sources(cfg: dict[str, Any]) -> list[dict[str, Any]]:

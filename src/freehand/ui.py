@@ -3025,9 +3025,11 @@ class Interactive:
             return
         if not arg:
             primary = self.models()
-            done, groups = self.wait("Listing models by provider", lambda: model_groups(cfg))
-            if not done:
-                return
+            groups = []
+            if len(model_sources(cfg)) > 1:
+                done, groups = self.wait("Listing models by provider", lambda: model_groups(cfg))
+                if not done:
+                    return
             names, rows = [], []
             for group in [{"source": source, "name": connections.label(cfg), "models": primary}, *groups]:
                 group_source = group["source"]

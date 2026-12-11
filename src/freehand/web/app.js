@@ -4503,9 +4503,10 @@ const setModelOption = guard(async (key, value) => {
   input.focus();
 });
 const setEffort = (effort) => setModelOption("reasoning_effort", effort);
-const effortNow = () => (view.state ? view.state.pending?.reasoning_effort || view.state.reasoning_effort
+const effortNow = () => (view.state ? view.state.pending_options?.reasoning_effort
+  ?? view.state.pending?.reasoning_effort ?? view.state.reasoning_effort
   : view.next?.reasoning_effort || view.overview?.reasoning_effort);
-const speedNow = () => (view.state ? view.state.pending?.speed || view.state.speed
+const speedNow = () => (view.state ? view.state.pending_options?.speed ?? view.state.pending?.speed ?? view.state.speed
   : view.next?.speed || view.next?.modelSpeed || (!view.next?.source && view.overview?.speed)) || "standard";
 const draftVariant = () => {
   if (view.state) return null;

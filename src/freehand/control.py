@@ -297,9 +297,8 @@ class Controller:
             queued, waiting = list(self.queued), list(self.waiting)
             pending = dict(self.pending)
         selected = self.pending_model(cfg, pending)
-        if pending.get("model"):
-            pending["speed"] = session.current_speed(selected)
-            pending["reasoning_effort"] = session.current_effort(selected)
+        pending_options = {"speed": session.current_speed(selected),
+                           "reasoning_effort": session.current_effort(selected)} if pending.get("model") else None
         return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
                 "project": session.project_path(info), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
@@ -322,7 +321,7 @@ class Controller:
                 "steer": bool(hasattr(self.agent.provider, "steerable") and self.agent.provider.steerable(self.agent)),
                 "commands": m.get("bash_calls", 0), "items": len(self.agent.items),
                 "undo_off": self.snaps.disabled, "queued": queued,
-                "queued_messages": waiting, "pending": pending}
+                "queued_messages": waiting, "pending": pending, "pending_options": pending_options}
 
     @staticmethod
     def pending_model(cfg: dict[str, Any], pending: dict[str, Any]) -> dict[str, Any]:

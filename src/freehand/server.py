@@ -1160,6 +1160,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "Unknown reasoning effort.")
             try:
                 return {"id": hub.create(hub.location(data), data.get("worktree"), overrides).dir.name}
+            except (workbench.WorkbenchError, session.SettingsError):
+                raise
             except ValueError as exc:
                 raise ApiError(400, str(exc)) from None
         if parts == ["api", "projects"]:
